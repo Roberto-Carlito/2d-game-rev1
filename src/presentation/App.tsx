@@ -359,7 +359,11 @@ export const App: React.FC = () => {
   const [hitstopActive, setHitstopActive] = useState<boolean>(false);
   const [bossBark, setBossBark] = useState<string>('"NO BREAKS IN MY QUARRY!"');
 
+  const gameStateRef = useRef<GameState>(gameState);
+  gameStateRef.current = gameState;
+
   const timersRef = useRef<Set<number>>(new Set());
+  const diceTimerRef = useRef<number | null>(null);
   const popupSeqRef = useRef<number>(1);
   const diceSeqRef = useRef<number>(1);
 
@@ -368,6 +372,10 @@ export const App: React.FC = () => {
       window.clearTimeout(id);
     }
     timersRef.current.clear();
+    if (diceTimerRef.current !== null) {
+      window.clearTimeout(diceTimerRef.current);
+      diceTimerRef.current = null;
+    }
   }, []);
 
   const scheduleTimer = useCallback((fn: () => void, ms: number) => {
@@ -376,6 +384,25 @@ export const App: React.FC = () => {
       fn();
     }, ms);
     timersRef.current.add(id);
+  }, []);
+
+  const showDiceBanner = useCallback((nextDice: DiceDisplayState) => {
+    if (diceTimerRef.current !== null) {
+      window.clearTimeout(diceTimerRef.current);
+    }
+    setDiceWidget(nextDice);
+    diceTimerRef.current = window.setTimeout(() => {
+      diceTimerRef.current = null;
+      setDiceWidget(null);
+    }, 2200);
+  }, []);
+
+  const clearDiceBanner = useCallback(() => {
+    if (diceTimerRef.current !== null) {
+      window.clearTimeout(diceTimerRef.current);
+      diceTimerRef.current = null;
+    }
+    setDiceWidget(null);
   }, []);
 
   useEffect(() => {
@@ -412,6 +439,7 @@ export const App: React.FC = () => {
       const newFloaters: FloatingPopup[] = [];
       const nextAnims: Record<UnitId, string> = {};
       let maxDamageDealt = 0;
+      let showedNewDice = false;
 
       for (const nextU of next.units) {
         const prevU = prev.units.find((u) => u.id === nextU.id);
@@ -457,7 +485,8 @@ export const App: React.FC = () => {
             const isFail = ev.tier === 'nat1';
             sfx.diceRoll(isHigh, isFail);
             if (ev.tier === 'nat20') triggerShake = 'heavy';
-            setDiceWidget({
+            showedNewDice = true;
+            showDiceBanner({
               roll: ev.roll,
               tier: ev.tier,
               label: ev.cardName,
@@ -514,7 +543,8 @@ export const App: React.FC = () => {
         } else if (ev.type === 'COMATOSE_WAKE_CHECK') {
           if (!ev.autoWoke) {
             sfx.diceRoll(ev.wokeCleanly, !ev.wokeCleanly);
-            setDiceWidget({
+            showedNewDice = true;
+            showDiceBanner({
               roll: ev.roll,
               tier: ev.tier,
               label: 'WAKE CHECK',
@@ -569,6 +599,10 @@ export const App: React.FC = () => {
         }
       }
 
+      if (next.turn !== prev.turn && !showedNewDice) {
+        clearDiceBanner();
+      }
+
       if (triggerShake !== 'none') {
         triggerHitstopAndShake(triggerShake);
       }
@@ -586,18 +620,18 @@ export const App: React.FC = () => {
         scheduleTimer(() => setEntityAnim({}), 480);
       }
     },
-    [scheduleTimer, triggerHitstopAndShake]
+    [clearDiceBanner, scheduleTimer, showDiceBanner, triggerHitstopAndShake]
   );
 
   const dispatchIntent = useCallback(
     (intent: PlayerIntent) => {
-      setGameState((prev) => {
-        const next = applyPlayerIntent(prev, intent, getActiveRng());
-        if (next !== prev) {
-          triggerPresentationForTransition(prev, next);
-        }
-        return next;
-      });
+      const prev = gameStateRef.current;
+      const next = applyPlayerIntent(prev, intent, getActiveRng());
+      if (next !== prev) {
+        gameStateRef.current = next;
+        setGameState(next);
+        triggerPresentationForTransition(prev, next);
+      }
       setPendingAction(null);
     },
     [getActiveRng, triggerPresentationForTransition]
@@ -615,6 +649,7 @@ export const App: React.FC = () => {
     setInspectedCard(null);
     const fresh = createInitialGameState();
     fresh.recentEvents = [];
+    gameStateRef.current = fresh;
     setGameState(fresh);
     setSelectedHeroId('unit.mumei');
     setBossBark('"ROUND ONE! BACK TO THE PIT!"');
@@ -631,33 +666,32 @@ export const App: React.FC = () => {
     setStageShake('none');
     setHitstopActive(false);
     setInspectedCard(null);
-    setGameState((prev) => {
-      const next = startNextFight(prev);
-      next.recentEvents = [];
-      setCombatLog([
-        `--- NEXT FIGHT IN RUN (persisted ultimateCastCount = ${next.ultimateCastCount}) ---`,
-      ]);
-      return next;
-    });
+    const next = startNextFight(gameStateRef.current);
+    next.recentEvents = [];
+    gameStateRef.current = next;
+    setGameState(next);
+    setCombatLog([
+      `--- NEXT FIGHT IN RUN (persisted ultimateCastCount = ${next.ultimateCastCount}) ---`,
+    ]);
     setSelectedHeroId('unit.mumei');
     setBossBark('"ANOTHER SHIFT?! BRING IT!"');
   }, [clearAllTimers]);
 
   const handleEndPartyTurn = useCallback(() => {
     setPendingAction(null);
-    setGameState((prev) => {
-      let cur = prev;
-      const rng = getActiveRng();
-      for (const u of cur.units) {
-        if (u.faction === 'party' && u.hp > 0 && !u.ready) {
-          cur = applyPlayerIntent(cur, { type: 'SET_READY', unitId: u.id, ready: true }, rng);
-        }
+    const prev = gameStateRef.current;
+    let cur = prev;
+    const rng = getActiveRng();
+    for (const u of cur.units) {
+      if (u.faction === 'party' && u.hp > 0 && !u.ready) {
+        cur = applyPlayerIntent(cur, { type: 'SET_READY', unitId: u.id, ready: true }, rng);
       }
-      if (cur !== prev) {
-        triggerPresentationForTransition(prev, cur);
-      }
-      return cur;
-    });
+    }
+    if (cur !== prev) {
+      gameStateRef.current = cur;
+      setGameState(cur);
+      triggerPresentationForTransition(prev, cur);
+    }
   }, [getActiveRng, triggerPresentationForTransition]);
 
   const partyUnits = useMemo(
@@ -952,6 +986,22 @@ export const App: React.FC = () => {
 
   const activeBossComboTags = COMBO_TAG_STATUS_IDS.filter((s) => (boss.statuses[s] ?? 0) > 0);
   const activeHeroTheme = ROLE_THEMES[activeHero.id] ?? ROLE_THEMES['unit.mumei'];
+  const activeHeroRow = getUnitRow(activeHero);
+  const activeHeroIsComatose = hasBlocksActionsAndCleanses(activeHero);
+  const activeMoveCheck = canMoveRow(gameState, activeHero.id);
+  const activeOppositeAllies = partyUnits.filter(
+    (ally) => canSwapRow(gameState, activeHero.id, ally.id).ok
+  );
+  const activeSnoreCheck = canUseSnore(gameState, activeHero.id);
+  const activeSig = activeHero.pinnedSignature;
+  const activeSigCardDef = getActiveSignatureCardDef(activeHero);
+  const activeSigPlayCheck = canPlaySignature(gameState, activeHero.id);
+  const activeCanShakeLili =
+    liliIsStandardDrowsy &&
+    activeHero.id !== liliUnit.id &&
+    activeHero.hp > 0 &&
+    !activeHero.ready &&
+    !activeHeroIsComatose;
 
   // Build 6-dot Sky History strip (recent up to 6 turns)
   const skyHistoryDots = useMemo(() => {
@@ -1217,22 +1267,7 @@ export const App: React.FC = () => {
                   const isComatose = hasBlocksActionsAndCleanses(unit);
                   const isWideOpen = isUnitWideOpen(gameState, unit);
                   const isDead = unit.hp <= 0;
-                  const moveCheck = canMoveRow(gameState, unit.id);
-                  const oppositeAllies = partyUnits.filter(
-                    (ally) => canSwapRow(gameState, unit.id, ally.id).ok
-                  );
-                  const snoreCheck = canUseSnore(gameState, unit.id);
-                  const sig = unit.pinnedSignature;
-                  const sigCardDef = getActiveSignatureCardDef(unit);
-                  const sigPlayCheck = canPlaySignature(gameState, unit.id);
                   const tempoStacks = unit.statuses['status.lullaby_tempo'] ?? 0;
-
-                  const canThisHeroShakeLili =
-                    liliIsStandardDrowsy &&
-                    unit.id !== liliUnit.id &&
-                    unit.hp > 0 &&
-                    !unit.ready &&
-                    !isComatose;
 
                   return (
                     <div
@@ -1382,116 +1417,6 @@ export const App: React.FC = () => {
                               );
                             })}
                         </div>
-
-                        {/* ONE-TAP v0.2 CONTROLS: 0E MOVE / SWAP, 0E SNORE, 0E SHAKE, SIG */}
-                        {!isDead && (
-                          <div
-                            className="hero-action-strip"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            {/* 0E MOVE ROW */}
-                            <button
-                              type="button"
-                              className="mini-ctrl-btn"
-                              disabled={!moveCheck.ok}
-                              title={
-                                moveCheck.ok
-                                  ? `0E Move to ${row === 'vanguard' ? 'Rearguard' : 'Vanguard'}`
-                                  : moveCheck.reason
-                              }
-                              onClick={() =>
-                                dispatchIntent({ type: 'MOVE_ROW', unitId: unit.id })
-                              }
-                            >
-                              0E {row === 'vanguard' ? '← REAR' : 'FRONT →'}
-                            </button>
-
-                            {/* 0E SWAP ROW */}
-                            {oppositeAllies.length > 0 && (
-                              <button
-                                type="button"
-                                className={`mini-ctrl-btn ${
-                                  pendingAction?.kind === 'swap' &&
-                                  pendingAction.actorId === unit.id
-                                    ? 'is-selected'
-                                    : ''
-                                }`}
-                                title={
-                                  oppositeAllies.length === 1
-                                    ? `0E Swap rows with ${oppositeAllies[0].name}`
-                                    : '0E Swap rows with an opposite-row ally'
-                                }
-                                onClick={(e) => handleSwapTrigger(unit, e)}
-                              >
-                                ⇄ {oppositeAllies.length === 1 ? oppositeAllies[0].name : 'SWAP'}
-                              </button>
-                            )}
-
-                            {/* 0E SNORE (COMATOSE LILI) */}
-                            {isComatose && (
-                              <button
-                                type="button"
-                                className="mini-ctrl-btn is-snore"
-                                disabled={!snoreCheck.ok}
-                                title={
-                                  snoreCheck.ok
-                                    ? '0E SNORE: 4 DMG enemies, 2 DMG teammates (1/turn)'
-                                    : snoreCheck.reason
-                                }
-                                onClick={() =>
-                                  dispatchIntent({ type: 'SNORE', actorId: unit.id })
-                                }
-                              >
-                                0E SNORE
-                              </button>
-                            )}
-
-                            {/* 0E SHAKE AWAKE (DROWSY LILI) */}
-                            {canThisHeroShakeLili && (
-                              <button
-                                type="button"
-                                className="mini-ctrl-btn is-gold"
-                                onClick={() =>
-                                  dispatchIntent({
-                                    type: 'SHAKE_AWAKE',
-                                    actorId: unit.id,
-                                    targetId: liliUnit.id,
-                                  })
-                                }
-                              >
-                                0E SHAKE
-                              </button>
-                            )}
-
-                            {/* SIGNATURE */}
-                            {sig && (
-                              <button
-                                type="button"
-                                className={`mini-ctrl-btn is-sig ${
-                                  sigPlayCheck.ok ? 'is-ready' : ''
-                                } ${
-                                  pendingAction?.kind === 'signature' &&
-                                  pendingAction.actorId === unit.id
-                                    ? 'is-selected'
-                                    : ''
-                                }`}
-                                disabled={!sigPlayCheck.ok}
-                                title={
-                                  sigCardDef
-                                    ? `${sigCardDef.name} (${sigCardDef.cost}E): ${sigCardDef.summary}`
-                                    : sigPlayCheck.reason
-                                }
-                                onClick={(e) => handleSignatureClick(unit, e)}
-                              >
-                                {sig.cooldown > 0
-                                  ? `SIG ${sig.cooldown}T`
-                                  : sigCardDef
-                                    ? `★ ${sigCardDef.cost}E`
-                                    : 'SIG'}
-                              </button>
-                            )}
-                          </div>
-                        )}
                       </div>
                     </div>
                   );
@@ -1750,70 +1675,146 @@ export const App: React.FC = () => {
               })}
             </div>
 
-            {/* DECK PILES + ACTIVE HERO QUICK ACTIONS + END TURN */}
+            {/* SELECTED HERO TOUCH-FRIENDLY ACTION BAR + END TURN */}
             <div className="hand-dock-controls">
               <span className="pile-counts">
                 DRAW {activeHero.drawPile.length} · DISC {activeHero.discardPile.length} · EXH{' '}
                 {activeHero.exhaustPile.length}
               </span>
 
-              {liliIsStandardDrowsy &&
-                activeHero.id !== liliUnit.id &&
-                activeHero.hp > 0 &&
-                !activeHero.ready &&
-                !hasBlocksActionsAndCleanses(activeHero) && (
+              {activeHero.hp > 0 && (
+                <>
+                  {/* 0E MOVE ROW */}
                   <button
-                    id="btn-tray-shake-awake"
+                    id="btn-hero-move-row"
                     type="button"
-                    className="glass-btn is-gold"
+                    className="glass-btn hero-ctrl-btn"
+                    disabled={!activeMoveCheck.ok}
+                    title={
+                      activeMoveCheck.ok
+                        ? `0E Move ${activeHero.name} to ${
+                            activeHeroRow === 'vanguard' ? 'Rearguard' : 'Vanguard'
+                          }`
+                        : activeMoveCheck.reason
+                    }
+                    onClick={() =>
+                      dispatchIntent({ type: 'MOVE_ROW', unitId: activeHero.id })
+                    }
+                  >
+                    0E {activeHeroRow === 'vanguard' ? '← REAR' : 'FRONT →'}
+                  </button>
+
+                  {/* 0E SWAP ROW */}
+                  {activeOppositeAllies.length > 0 && (
+                    <button
+                      id="btn-hero-swap-row"
+                      type="button"
+                      className={`glass-btn hero-ctrl-btn ${
+                        pendingAction?.kind === 'swap' &&
+                        pendingAction.actorId === activeHero.id
+                          ? 'is-gold'
+                          : ''
+                      }`}
+                      title={
+                        activeOppositeAllies.length === 1
+                          ? `0E Swap rows with ${activeOppositeAllies[0].name}`
+                          : '0E Swap rows with an opposite-row ally'
+                      }
+                      onClick={(e) => handleSwapTrigger(activeHero, e)}
+                    >
+                      0E ⇄ {activeOppositeAllies.length === 1 ? activeOppositeAllies[0].name : 'SWAP'}
+                    </button>
+                  )}
+
+                  {/* 0E SHAKE AWAKE LILI */}
+                  {activeCanShakeLili && (
+                    <button
+                      id="btn-tray-shake-awake"
+                      type="button"
+                      className="glass-btn hero-ctrl-btn is-gold"
+                      onClick={() =>
+                        dispatchIntent({
+                          type: 'SHAKE_AWAKE',
+                          actorId: activeHero.id,
+                          targetId: liliUnit.id,
+                        })
+                      }
+                    >
+                      0E SHAKE LILI
+                    </button>
+                  )}
+
+                  {/* 0E SNORE (COMATOSE LILI) */}
+                  {activeHeroIsComatose && (
+                    <button
+                      id="btn-tray-snore"
+                      type="button"
+                      className="glass-btn hero-ctrl-btn is-violet"
+                      disabled={!activeSnoreCheck.ok}
+                      title={
+                        activeSnoreCheck.ok
+                          ? '0E SNORE: 4 DMG enemies / 2 DMG teammates (1/turn)'
+                          : activeSnoreCheck.reason
+                      }
+                      onClick={() =>
+                        dispatchIntent({ type: 'SNORE', actorId: activeHero.id })
+                      }
+                    >
+                      0E SNORE
+                    </button>
+                  )}
+
+                  {/* SELECTED HERO SIGNATURE */}
+                  {activeSig && (
+                    <button
+                      id="btn-hero-signature"
+                      type="button"
+                      className={`glass-btn hero-ctrl-btn ${
+                        activeSigPlayCheck.ok ? 'is-gold' : ''
+                      } ${
+                        pendingAction?.kind === 'signature' &&
+                        pendingAction.actorId === activeHero.id
+                          ? 'is-active'
+                          : ''
+                      }`}
+                      disabled={!activeSigPlayCheck.ok}
+                      title={
+                        activeSigCardDef
+                          ? `${activeSigCardDef.name} (${activeSigCardDef.cost}E): ${activeSigCardDef.summary}`
+                          : activeSigPlayCheck.reason
+                      }
+                      onClick={(e) => handleSignatureClick(activeHero, e)}
+                    >
+                      {activeSig.cooldown > 0
+                        ? `SIG ${activeSig.cooldown}T`
+                        : activeSigCardDef
+                          ? `★ ${activeSigCardDef.name} [${activeSigCardDef.cost}E]`
+                          : 'SIG LOCKED'}
+                    </button>
+                  )}
+
+                  {/* READY TOGGLE */}
+                  <button
+                    id="btn-active-ready"
+                    type="button"
+                    className={`glass-btn hero-ctrl-btn ${activeHero.ready ? 'is-emerald' : ''}`}
                     onClick={() =>
                       dispatchIntent({
-                        type: 'SHAKE_AWAKE',
-                        actorId: activeHero.id,
-                        targetId: liliUnit.id,
+                        type: 'SET_READY',
+                        unitId: activeHero.id,
+                        ready: !activeHero.ready,
                       })
                     }
                   >
-                    0E SHAKE AWAKE LILI (+1E)
+                    {activeHero.ready ? 'READY ✓' : 'READY'}
                   </button>
-                )}
-
-              {activeHero.id === 'unit.lili' &&
-                hasBlocksActionsAndCleanses(activeHero) &&
-                canUseSnore(gameState, activeHero.id).ok && (
-                  <button
-                    id="btn-tray-snore"
-                    type="button"
-                    className="glass-btn is-violet"
-                    onClick={() =>
-                      dispatchIntent({ type: 'SNORE', actorId: activeHero.id })
-                    }
-                  >
-                    0E SNORE (4 ENEMY / 2 TEAM)
-                  </button>
-                )}
-
-              {activeHero.hp > 0 && (
-                <button
-                  id="btn-active-ready"
-                  type="button"
-                  className={`glass-btn ${activeHero.ready ? 'is-emerald' : ''}`}
-                  onClick={() =>
-                    dispatchIntent({
-                      type: 'SET_READY',
-                      unitId: activeHero.id,
-                      ready: !activeHero.ready,
-                    })
-                  }
-                >
-                  {activeHero.ready ? `${activeHero.name}: READY ✓` : `READY ${activeHero.name}`}
-                </button>
+                </>
               )}
 
               <button
                 id="btn-end-party-turn"
                 type="button"
-                className="glass-btn is-crimson end-turn-btn"
+                className="glass-btn hero-ctrl-btn is-crimson end-turn-btn"
                 disabled={gameState.outcome !== 'ongoing'}
                 onClick={handleEndPartyTurn}
               >
@@ -1822,7 +1823,7 @@ export const App: React.FC = () => {
             </div>
           </div>
 
-          {/* TARGETING / SWAP BANNER */}
+          {/* TARGETING / SWAP OVERLAY BANNER (does not shift hand card height) */}
           {pendingAction && (
             <div className="targeting-banner">
               <span>
@@ -1854,8 +1855,8 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {/* STABLE-HEIGHT D20 TIER INSPECTOR STRIP */}
-          <div className="d20-inspector-strip">
+          {/* STABLE-HEIGHT D20 TIER INSPECTOR STRIP (hidden on short screens until card tapped) */}
+          <div className={`d20-inspector-strip ${inspectedCard ? 'has-card' : ''}`}>
             {inspectedCard && inspectedCard.tierSummaries ? (
               <>
                 <strong className="inspector-card-title">
