@@ -98,9 +98,28 @@ interface CutsceneState {
 
 interface DiceDisplayState {
   roll: number;
+  previewRoll: number;
   tier: D20Tier;
   label: string;
+  phase: 'rolling' | 'landed';
   seq: number;
+}
+
+interface CastGhostState {
+  id: number;
+  name: string;
+  cost: number;
+  accent: string;
+  startX: number;
+  startY: number;
+  dx: number;
+  dy: number;
+}
+
+interface TurnBannerState {
+  text: string;
+  sub?: string;
+  tone: 'enemy' | 'player' | 'peak';
 }
 
 interface RoleTheme {
@@ -378,8 +397,13 @@ export const App: React.FC = () => {
   const [floaters, setFloaters] = useState<FloatingPopup[]>([]);
   const [impactVfx, setImpactVfx] = useState<ImpactVfx[]>([]);
   const [dragState, setDragState] = useState<CardDragState | null>(null);
+  const [castGhost, setCastGhost] = useState<CastGhostState | null>(null);
+  const [turnBanner, setTurnBanner] = useState<TurnBannerState | null>(null);
+  const [isResolvingTurn, setIsResolvingTurn] = useState<boolean>(false);
+  const [dealSeq, setDealSeq] = useState<number>(1);
   const [entityAnim, setEntityAnim] = useState<Record<UnitId, string>>({});
   const [stageShake, setStageShake] = useState<'none' | 'light' | 'heavy'>('none');
+  const [cameraPunch, setCameraPunch] = useState<'none' | 'hit' | 'ult'>('none');
   const [hitstopActive, setHitstopActive] = useState<boolean>(false);
   const [bossBark, setBossBark] = useState<string>('"NO BREAKS IN MY QUARRY!"');
 
@@ -391,19 +415,28 @@ export const App: React.FC = () => {
 
   const timersRef = useRef<Set<number>>(new Set());
   const diceTimerRef = useRef<number | null>(null);
+  const diceIntervalRef = useRef<number | null>(null);
   const popupSeqRef = useRef<number>(1);
   const diceSeqRef = useRef<number>(1);
+
+  const clearDiceTimers = useCallback(() => {
+    if (diceTimerRef.current !== null) {
+      window.clearTimeout(diceTimerRef.current);
+      diceTimerRef.current = null;
+    }
+    if (diceIntervalRef.current !== null) {
+      window.clearInterval(diceIntervalRef.current);
+      diceIntervalRef.current = null;
+    }
+  }, []);
 
   const clearAllTimers = useCallback(() => {
     for (const id of timersRef.current) {
       window.clearTimeout(id);
     }
     timersRef.current.clear();
-    if (diceTimerRef.current !== null) {
-      window.clearTimeout(diceTimerRef.current);
-      diceTimerRef.current = null;
-    }
-  }, []);
+    clearDiceTimers();
+  }, [clearDiceTimers]);
 
   const scheduleTimer = useCallback((fn: () => void, ms: number) => {
     const id = window.setTimeout(() => {
@@ -413,24 +446,106 @@ export const App: React.FC = () => {
     timersRef.current.add(id);
   }, []);
 
-  const showDiceBanner = useCallback((nextDice: DiceDisplayState) => {
-    if (diceTimerRef.current !== null) {
-      window.clearTimeout(diceTimerRef.current);
-    }
-    setDiceWidget(nextDice);
-    diceTimerRef.current = window.setTimeout(() => {
-      diceTimerRef.current = null;
-      setDiceWidget(null);
-    }, 2200);
-  }, []);
+  const triggerCameraPunch = useCallback(
+    (mode: 'hit' | 'ult') => {
+      setCameraPunch(mode);
+      scheduleTimer(() => setCameraPunch('none'), mode === 'ult' ? 620 : 280);
+    },
+    [scheduleTimer]
+  );
+
+  const launchCardGhost = useCallback(
+    (actorId: UnitId, cardUid: string, def: CardDef, targetId?: UnitId) => {
+      const cardEl = document.getElementById(`card-${cardUid}`);
+      const arenaEl = document.querySelector('.fdr-arena');
+      const targetEl = targetId
+        ? document.querySelector(`[data-unit-id="${targetId}"]`)
+        : arenaEl;
+      if (!cardEl || !targetEl) return;
+
+      const cRect = cardEl.getBoundingClientRect();
+      const tRect = targetEl.getBoundingClientRect();
+      const startX = cRect.left + cRect.width / 2;
+      const startY = cRect.top + cRect.height / 2;
+      const endX = tRect.left + tRect.width / 2;
+      const endY = tRect.top + tRect.height * 0.42;
+      const accent =
+        def.skyPhaseOnly === 'peak'
+          ? '#ffb703'
+          : (ROLE_THEMES[actorId]?.primary ?? '#ffb703');
+
+      sfx.cardWhoosh();
+      const id = popupSeqRef.current++;
+      setCastGhost({
+        id,
+        name: def.name,
+        cost: def.cost,
+        accent,
+        startX,
+        startY,
+        dx: endX - startX,
+        dy: endY - startY,
+      });
+      scheduleTimer(() => {
+        setCastGhost((cur) => (cur?.id === id ? null : cur));
+      }, 300);
+    },
+    [scheduleTimer]
+  );
+
+  /** Dramatic D20 roll-up: tumbles center-stage for 340ms, then SLAMS onto result */
+  const showDiceBanner = useCallback(
+    (roll: number, tier: D20Tier, label: string) => {
+      clearDiceTimers();
+      const seq = diceSeqRef.current++;
+      const isHigh = tier === 'big' || tier === 'nat20';
+      const isFail = tier === 'nat1';
+
+      sfx.diceTumble();
+      setDiceWidget({
+        roll,
+        previewRoll: ((roll + 7) % 20) + 1,
+        tier,
+        label,
+        phase: 'rolling',
+        seq,
+      });
+
+      let tick = 0;
+      diceIntervalRef.current = window.setInterval(() => {
+        tick += 1;
+        setDiceWidget((cur) =>
+          cur && cur.seq === seq && cur.phase === 'rolling'
+            ? { ...cur, previewRoll: ((cur.previewRoll + 5 + tick) % 20) + 1 }
+            : cur
+        );
+      }, 48);
+
+      diceTimerRef.current = window.setTimeout(() => {
+        if (diceIntervalRef.current !== null) {
+          window.clearInterval(diceIntervalRef.current);
+          diceIntervalRef.current = null;
+        }
+        sfx.diceLand(isHigh, isFail);
+        if (isHigh) {
+          triggerCameraPunch(tier === 'nat20' ? 'ult' : 'hit');
+        }
+        setDiceWidget((cur) =>
+          cur && cur.seq === seq ? { ...cur, previewRoll: roll, phase: 'landed' } : cur
+        );
+        diceTimerRef.current = window.setTimeout(() => {
+          diceTimerRef.current = null;
+          setDiceWidget((cur) => (cur?.seq === seq ? null : cur));
+        }, 1750);
+      }, 340);
+    },
+    [clearDiceTimers, triggerCameraPunch]
+  );
 
   const clearDiceBanner = useCallback(() => {
-    if (diceTimerRef.current !== null) {
-      window.clearTimeout(diceTimerRef.current);
-      diceTimerRef.current = null;
-    }
+    clearDiceTimers();
     setDiceWidget(null);
-  }, []);
+  }, [clearDiceTimers]);
 
   useEffect(() => {
     return () => clearAllTimers();
@@ -450,8 +565,11 @@ export const App: React.FC = () => {
       scheduleTimer(() => setHitstopActive(false), intensity === 'heavy' ? 105 : 65);
       setStageShake(intensity);
       scheduleTimer(() => setStageShake('none'), intensity === 'heavy' ? 380 : 240);
+      if (intensity === 'heavy') {
+        triggerCameraPunch('hit');
+      }
     },
-    [scheduleTimer]
+    [scheduleTimer, triggerCameraPunch]
   );
 
   const triggerPresentationForTransition = useCallback(
@@ -519,23 +637,16 @@ export const App: React.FC = () => {
         if (ev.type === 'CARD_RESOLVED') {
           nextAnims[ev.actorId] = 'anim-lunge-right';
           if (ev.roll !== undefined && ev.tier) {
-            const isHigh = ev.tier === 'big' || ev.tier === 'nat20';
-            const isFail = ev.tier === 'nat1';
-            sfx.diceRoll(isHigh, isFail);
             if (ev.tier === 'nat20') triggerShake = 'heavy';
             showedNewDice = true;
-            showDiceBanner({
-              roll: ev.roll,
-              tier: ev.tier,
-              label: ev.cardName,
-              seq: diceSeqRef.current++,
-            });
+            showDiceBanner(ev.roll, ev.tier, ev.cardName);
           } else {
             sfx.cardSnap();
           }
           if (ev.cutsceneTag) {
             sfx.cutsceneSlash();
             triggerShake = 'heavy';
+            triggerCameraPunch('ult');
             setCutscene(describeCutscene(ev.cutsceneTag));
             scheduleTimer(() => setCutscene(null), 1250);
           }
@@ -580,14 +691,8 @@ export const App: React.FC = () => {
           setBossBark('"THREE HITS? MY TURN!"');
         } else if (ev.type === 'COMATOSE_WAKE_CHECK') {
           if (!ev.autoWoke) {
-            sfx.diceRoll(ev.wokeCleanly, !ev.wokeCleanly);
             showedNewDice = true;
-            showDiceBanner({
-              roll: ev.roll,
-              tier: ev.tier,
-              label: 'WAKE CHECK',
-              seq: diceSeqRef.current++,
-            });
+            showDiceBanner(ev.roll, ev.tier, 'WAKE CHECK');
           }
         } else if (ev.type === 'ENEMY_STAGGERED') {
           sfx.shieldClang();
@@ -666,12 +771,27 @@ export const App: React.FC = () => {
         scheduleTimer(() => setEntityAnim({}), 480);
       }
     },
-    [clearDiceBanner, scheduleTimer, showDiceBanner, triggerHitstopAndShake]
+    [
+      clearDiceBanner,
+      scheduleTimer,
+      showDiceBanner,
+      triggerCameraPunch,
+      triggerHitstopAndShake,
+    ]
   );
 
   const dispatchIntent = useCallback(
     (intent: PlayerIntent) => {
+      if (isResolvingTurn) return;
       const prev = gameStateRef.current;
+      if (intent.type === 'PLAY_CARD') {
+        const actor = getUnit(prev, intent.actorId);
+        const inst = actor?.hand.find((c) => c.uid === intent.cardUid);
+        const def = inst ? CARD_DEFS[inst.defId] : undefined;
+        if (def) {
+          launchCardGhost(intent.actorId, intent.cardUid, def, intent.targetId);
+        }
+      }
       const next = applyPlayerIntent(prev, intent, getActiveRng());
       if (next !== prev) {
         gameStateRef.current = next;
@@ -680,7 +800,7 @@ export const App: React.FC = () => {
       }
       setPendingAction(null);
     },
-    [getActiveRng, triggerPresentationForTransition]
+    [getActiveRng, isResolvingTurn, launchCardGhost, triggerPresentationForTransition]
   );
 
   const handleFullRematch = useCallback(() => {
@@ -689,14 +809,20 @@ export const App: React.FC = () => {
     setDiceWidget(null);
     setCutscene(null);
     setFloaters([]);
+    setImpactVfx([]);
+    setCastGhost(null);
+    setTurnBanner(null);
+    setIsResolvingTurn(false);
     setEntityAnim({});
     setStageShake('none');
+    setCameraPunch('none');
     setHitstopActive(false);
     setInspectedCard(null);
     const fresh = createInitialGameState();
     fresh.recentEvents = [];
     gameStateRef.current = fresh;
     setGameState(fresh);
+    setDealSeq((s) => s + 1);
     setSelectedHeroId('unit.mumei');
     setBossBark('"ROUND ONE! BACK TO THE PIT!"');
     setCombatLog(['--- FULL REMATCH (v0.2 Quarry Rig) ---']);
@@ -708,14 +834,20 @@ export const App: React.FC = () => {
     setDiceWidget(null);
     setCutscene(null);
     setFloaters([]);
+    setImpactVfx([]);
+    setCastGhost(null);
+    setTurnBanner(null);
+    setIsResolvingTurn(false);
     setEntityAnim({});
     setStageShake('none');
+    setCameraPunch('none');
     setHitstopActive(false);
     setInspectedCard(null);
     const next = startNextFight(gameStateRef.current);
     next.recentEvents = [];
     gameStateRef.current = next;
     setGameState(next);
+    setDealSeq((s) => s + 1);
     setCombatLog([
       `--- NEXT FIGHT IN RUN (persisted ultimateCastCount = ${next.ultimateCastCount}) ---`,
     ]);
@@ -723,7 +855,9 @@ export const App: React.FC = () => {
     setBossBark('"ANOTHER SHIFT?! BRING IT!"');
   }, [clearAllTimers]);
 
+  /** Step-by-step Enemy Turn Choreography: Windup -> Action Impact -> Bonus -> Sky Sweep + Card Deal */
   const handleEndPartyTurn = useCallback(() => {
+    if (isResolvingTurn) return;
     setPendingAction(null);
     const prev = gameStateRef.current;
     let cur = prev;
@@ -733,12 +867,85 @@ export const App: React.FC = () => {
         cur = applyPlayerIntent(cur, { type: 'SET_READY', unitId: u.id, ready: true }, rng);
       }
     }
-    if (cur !== prev) {
+    if (cur === prev) return;
+
+    const turnAdvanced = cur.turn !== prev.turn || cur.outcome !== 'ongoing';
+    if (!turnAdvanced) {
       gameStateRef.current = cur;
       setGameState(cur);
       triggerPresentationForTransition(prev, cur);
+      return;
     }
-  }, [getActiveRng, triggerPresentationForTransition]);
+
+    const finalState = cur;
+    const bonusEvent = finalState.recentEvents.find(
+      (e) => e.type === 'ENEMY_ACTION' && e.slot === 'bonus'
+    );
+
+    // Beat 0 (0ms): Lock inputs, show ENEMY TURN banner, Foreman winds up
+    setIsResolvingTurn(true);
+    clearDiceBanner();
+    sfx.turnBannerWhoosh(true);
+    setTurnBanner({ text: 'ENEMY TURN', sub: 'THE FOREMAN ACTS', tone: 'enemy' });
+    setEntityAnim({ 'enemy.foreman': 'anim-boss-windup' });
+
+    // Beat 1 (280ms): Foreman Action lands -> commit state, lunge, slash/hook VFX, shake, floaters
+    scheduleTimer(() => {
+      setTurnBanner(null);
+      gameStateRef.current = finalState;
+      setGameState(finalState);
+      triggerPresentationForTransition(prev, finalState);
+    }, 280);
+
+    // Beat 2 (680ms): Bonus Action highlight (Brace +6 BLK / Stoke +2 DMG)
+    scheduleTimer(() => {
+      if (bonusEvent && bonusEvent.type === 'ENEMY_ACTION') {
+        sfx.shieldClang();
+        const isBrace = bonusEvent.intentId === 'intent.brace_rig';
+        const vfxId = popupSeqRef.current++;
+        const flId = popupSeqRef.current++;
+        setImpactVfx((old) => [
+          ...old,
+          { id: vfxId, unitId: bonusEvent.enemyId, kind: 'shield' },
+        ]);
+        setFloaters((old) => [
+          ...old,
+          {
+            id: flId,
+            unitId: bonusEvent.enemyId,
+            text: isBrace ? '+6 BLK' : 'STOKED +2',
+            tone: isBrace ? 'block' : 'rxn',
+          },
+        ]);
+        scheduleTimer(() => {
+          setImpactVfx((old) => old.filter((v) => v.id !== vfxId));
+          setFloaters((old) => old.filter((f) => f.id !== flId));
+        }, 620);
+      }
+    }, 680);
+
+    // Beat 3 (1020ms): Player Turn Sky Sweep banner + Staggered Card Deal Cascade + Unlock
+    scheduleTimer(() => {
+      setIsResolvingTurn(false);
+      setDealSeq((s) => s + 1);
+      if (finalState.outcome === 'ongoing') {
+        const phase = finalState.skyCycle.currentPhase;
+        sfx.turnBannerWhoosh(false);
+        setTurnBanner({
+          text: `TURN ${finalState.turn} · ${SKY_PHASE_LABEL[phase]}`,
+          sub: finalState.skyCycle.nextClueText,
+          tone: phase === 'peak' ? 'peak' : 'player',
+        });
+        scheduleTimer(() => setTurnBanner(null), 920);
+      }
+    }, 1020);
+  }, [
+    clearDiceBanner,
+    getActiveRng,
+    isResolvingTurn,
+    scheduleTimer,
+    triggerPresentationForTransition,
+  ]);
 
   const partyUnits = useMemo(
     () => gameState.units.filter((u) => u.faction === 'party'),
@@ -1343,6 +1550,8 @@ export const App: React.FC = () => {
         {/* 16:9 2.5D QUARRY RIG COMBAT STAGE */}
         <section
           className={`fdr-arena sky-${sky.currentPhase} ${
+            cameraPunch !== 'none' ? `camera-punch-${cameraPunch}` : ''
+          } ${
             stageShake === 'heavy'
               ? 'anim-stage-shake-heavy'
               : stageShake === 'light'
@@ -1354,6 +1563,16 @@ export const App: React.FC = () => {
           {/* DYNAMIC SKY / LIGHTING ATMOSPHERE OVERLAY */}
           <div className={`sky-atmosphere-overlay sky-${sky.currentPhase}`} aria-hidden="true" />
           <div className="stage-ground-vignette" aria-hidden="true" />
+
+          {/* AMBIENT STAGE PARTICLES (Quarry Furnace Embers + Sky Mood Motes) */}
+          <div className={`stage-particles sky-${sky.currentPhase}`} aria-hidden="true">
+            {Array.from({ length: 10 }).map((_, i) => (
+              <span
+                key={i}
+                className={`stage-mote ${i >= 6 ? 'is-furnace-ember' : 'is-sky-mote'} mote-${i}`}
+              />
+            ))}
+          </div>
 
           {/* TOP-CENTER HALF-CRESCENT SKY FORECAST WIDGET */}
           <div
@@ -1400,14 +1619,32 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {/* OVERHEAD D20 ROLL WIDGET */}
+          {/* CHOREOGRAPHED TURN / PHASE TRANSITION BANNER */}
+          {turnBanner && (
+            <div className={`turn-banner-overlay tone-${turnBanner.tone}`} aria-live="polite">
+              <span className="turn-banner-main">{turnBanner.text}</span>
+              {turnBanner.sub && <span className="turn-banner-sub">{turnBanner.sub}</span>}
+            </div>
+          )}
+
+          {/* DRAMATIC D20 ROLL-UP & SLAM WIDGET */}
           {diceWidget && (
-            <div className="d20-widget" key={diceWidget.seq}>
-              <D20DieSvg roll={diceWidget.roll} tier={diceWidget.tier} size={54} />
+            <div
+              className={`d20-widget phase-${diceWidget.phase} tier-${diceWidget.tier}`}
+              key={diceWidget.seq}
+            >
+              <D20DieSvg
+                roll={diceWidget.previewRoll}
+                tier={diceWidget.phase === 'rolling' ? 'solid' : diceWidget.tier}
+                size={58}
+                spinning={diceWidget.phase === 'rolling'}
+              />
               <div className="d20-meta">
                 <span className="d20-card-name">{diceWidget.label}</span>
                 <span className={`d20-tier-stamp tier-${diceWidget.tier}`}>
-                  {TIER_BRACKET_LABEL[diceWidget.tier]}
+                  {diceWidget.phase === 'rolling'
+                    ? 'ROLLING...'
+                    : TIER_BRACKET_LABEL[diceWidget.tier]}
                 </span>
               </div>
             </div>
@@ -2130,14 +2367,14 @@ export const App: React.FC = () => {
 
                 return (
                   <article
-                    key={inst.uid}
+                    key={`${inst.uid}-${dealSeq}`}
                     id={`card-${inst.uid}`}
                     onPointerDown={(e) => handleCardPointerDown(e, activeHero, inst.uid, def)}
                     onMouseEnter={() => setInspectedCard(def)}
                     onClick={() => handleCardClick(activeHero, inst.uid, def)}
-                    className={`hoyo-card ${isFlaw ? 'is-flaw' : ''} ${
+                    className={`hoyo-card anim-card-deal ${isFlaw ? 'is-flaw' : ''} ${
                       isPeakCard ? (peakUnlocked ? 'is-peak-unlocked' : 'is-peak-locked') : ''
-                    } ${!playCheck.ok ? 'is-disabled' : ''} ${
+                    } ${!playCheck.ok || isResolvingTurn ? 'is-disabled' : ''} ${
                       isSelected ? 'is-selected' : ''
                     } ${isBeingDragged ? 'is-being-dragged' : ''}`}
                     style={{
@@ -2145,6 +2382,7 @@ export const App: React.FC = () => {
                         ? '#ffb703'
                         : activeHeroTheme.primary,
                       ['--card-tilt' as string]: `${fanTilt}deg`,
+                      ['--card-idx' as string]: cardIdx,
                     }}
                   >
                     <div className="card-top-bar">
@@ -2433,6 +2671,24 @@ export const App: React.FC = () => {
                 </span>
               </div>
             )}
+          </div>
+        )}
+        {/* CARD-CAST FLY-OUT WHOOSH TRAIL */}
+        {castGhost && (
+          <div
+            key={castGhost.id}
+            className="card-cast-ghost"
+            style={{
+              left: `${castGhost.startX}px`,
+              top: `${castGhost.startY}px`,
+              ['--ghost-dx' as string]: `${castGhost.dx}px`,
+              ['--ghost-dy' as string]: `${castGhost.dy}px`,
+              ['--ghost-accent' as string]: castGhost.accent,
+            }}
+            aria-hidden="true"
+          >
+            <span className="ghost-cost">{castGhost.cost}E</span>
+            <span className="ghost-name">{castGhost.name}</span>
           </div>
         )}
       </main>

@@ -154,6 +154,87 @@ class SoundEngine {
     }
   }
 
+  public cardWhoosh(): void {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    this.playNoiseBurst(ctx, now, 0.14, 1600, 0.11, 'bandpass');
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(280, now);
+    osc.frequency.exponentialRampToValueAtTime(640, now + 0.11);
+    g.gain.setValueAtTime(0.09, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    osc.connect(g).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.14);
+  }
+
+  public diceTumble(): void {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    [0, 0.06, 0.12, 0.19, 0.26].forEach((offset, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(300 + idx * 70, now + offset);
+      osc.frequency.exponentialRampToValueAtTime(140, now + offset + 0.035);
+      g.gain.setValueAtTime(0.085, now + offset);
+      g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.04);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(now + offset);
+      osc.stop(now + offset + 0.045);
+    });
+  }
+
+  public diceLand(isHigh: boolean, isFail: boolean): void {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const sting = ctx.createOscillator();
+    const sg = ctx.createGain();
+    sting.type = isFail ? 'sawtooth' : 'triangle';
+    sting.frequency.setValueAtTime(isFail ? 165 : isHigh ? 620 : 390, now);
+    sting.frequency.exponentialRampToValueAtTime(isFail ? 70 : isHigh ? 1040 : 490, now + 0.22);
+    sg.gain.setValueAtTime(isHigh ? 0.2 : 0.14, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+    sting.connect(sg).connect(ctx.destination);
+    sting.start(now);
+    sting.stop(now + 0.26);
+
+    if (isHigh) {
+      [1046, 1318, 1568].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + i * 0.03);
+        g.gain.setValueAtTime(0.09, now + i * 0.03);
+        g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.03 + 0.26);
+        osc.connect(g).connect(ctx.destination);
+        osc.start(now + i * 0.03);
+        osc.stop(now + i * 0.03 + 0.27);
+      });
+    }
+  }
+
+  public turnBannerWhoosh(isEnemy: boolean): void {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = isEnemy ? 'sawtooth' : 'triangle';
+    osc.frequency.setValueAtTime(isEnemy ? 150 : 330, now);
+    osc.frequency.exponentialRampToValueAtTime(isEnemy ? 75 : 520, now + 0.18);
+    g.gain.setValueAtTime(0.11, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    osc.connect(g).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.21);
+  }
+
   public heavySlam(): void {
     const ctx = this.ensureCtx();
     if (!ctx) return;

@@ -2890,5 +2890,344 @@ body,
   }
 }
 
+/* =========================================================================
+   COMBAT JUICE: CAMERA PUNCH, TURN BANNER, D20 SLAM, CARD FLY-OUT & PARTICLES
+   ========================================================================= */
+.fdr-arena {
+  transition: transform 240ms var(--ease-glass);
+}
+
+.fdr-arena.camera-punch-hit {
+  transform: scale(1.032);
+}
+
+.fdr-arena.camera-punch-ult {
+  transform: scale(1.06);
+}
+
+/* Foreman wind-up telegraph before slamming left */
+.anim-boss-windup .boss-standee-img {
+  animation: bossWindup 280ms ease-in forwards;
+}
+
+@keyframes bossWindup {
+  0% {
+    transform: translateX(0) scale(1);
+    filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.78));
+  }
+  100% {
+    transform: translateX(18px) scale(1.07);
+    filter: drop-shadow(0 0 24px rgba(249, 87, 56, 0.95)) drop-shadow(0 10px 18px rgba(0, 0, 0, 0.85));
+  }
+}
+
+/* Choreographed Enemy Turn / Player Turn Sky Banner */
+.turn-banner-overlay {
+  position: absolute;
+  top: 42%;
+  left: 0;
+  right: 0;
+  transform: translateY(-50%);
+  z-index: var(--z-cutscene);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 9px 18px;
+  pointer-events: none;
+  backdrop-filter: blur(8px);
+  animation: turnBannerSweep 320ms var(--ease-snap);
+}
+
+.turn-banner-overlay.tone-enemy {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(168, 18, 32, 0.9) 24%,
+    rgba(249, 87, 56, 0.9) 50%,
+    rgba(168, 18, 32, 0.9) 76%,
+    transparent 100%
+  );
+  border-top: 1.5px solid #ff8a75;
+  border-bottom: 1.5px solid #ff8a75;
+}
+
+.turn-banner-overlay.tone-player {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(22, 30, 54, 0.92) 24%,
+    rgba(46, 62, 104, 0.94) 50%,
+    rgba(22, 30, 54, 0.92) 76%,
+    transparent 100%
+  );
+  border-top: 1.5px solid rgba(86, 207, 225, 0.72);
+  border-bottom: 1.5px solid rgba(86, 207, 225, 0.72);
+}
+
+.turn-banner-overlay.tone-peak {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(120, 78, 12, 0.92) 24%,
+    rgba(255, 183, 3, 0.94) 50%,
+    rgba(120, 78, 12, 0.92) 76%,
+    transparent 100%
+  );
+  border-top: 2px solid #fff3c4;
+  border-bottom: 2px solid #fff3c4;
+}
+
+.turn-banner-main {
+  font-family: var(--font-display);
+  font-size: clamp(18px, 3vw, 28px);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--text-ivory);
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85);
+}
+
+.turn-banner-overlay.tone-peak .turn-banner-main {
+  color: #161006;
+  text-shadow: 0 1px 6px rgba(255, 246, 200, 0.75);
+}
+
+.turn-banner-sub {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: rgba(245, 242, 235, 0.9);
+}
+
+.turn-banner-overlay.tone-peak .turn-banner-sub {
+  color: #2b1d06;
+}
+
+@keyframes turnBannerSweep {
+  0% {
+    opacity: 0;
+    transform: translateY(-50%) scaleX(0.72);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(-50%) scaleX(1);
+  }
+}
+
+/* Dramatic D20 Roll-Up (Tumble -> Slam -> Payoff) */
+.d20-spin {
+  animation: d20TumbleSpin 320ms linear infinite;
+}
+
+.d20-slam {
+  animation: d20SlamImpact 260ms var(--ease-snap);
+}
+
+.d20-widget.phase-landed.tier-big,
+.d20-widget.phase-landed.tier-nat20 {
+  border-color: #ffd166;
+  box-shadow: 0 0 26px rgba(255, 183, 3, 0.7), var(--shadow-glass);
+}
+
+.d20-widget.phase-landed.tier-nat1 {
+  border-color: #ff4d5a;
+  box-shadow: 0 0 22px rgba(230, 57, 70, 0.75), var(--shadow-glass);
+  animation: hitShake 340ms ease-out;
+}
+
+@keyframes d20TumbleSpin {
+  0% {
+    transform: rotate(0deg) scale(1.06);
+  }
+  50% {
+    transform: rotate(180deg) scale(0.94);
+  }
+  100% {
+    transform: rotate(360deg) scale(1.06);
+  }
+}
+
+@keyframes d20SlamImpact {
+  0% {
+    transform: scale(1.55) rotate(-14deg);
+  }
+  65% {
+    transform: scale(0.92) rotate(4deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+/* Card-Cast Fly-Out Whoosh Ghost */
+.card-cast-ghost {
+  position: fixed;
+  z-index: 9998;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(135deg, rgba(28, 34, 51, 0.96), rgba(16, 20, 32, 0.96));
+  border: 2px solid var(--ghost-accent, #ffb703);
+  box-shadow: 0 0 24px var(--ghost-accent, #ffb703), 0 10px 24px rgba(0, 0, 0, 0.75);
+  animation: cardFlyWhoosh 290ms var(--ease-slam) forwards;
+}
+
+.ghost-cost {
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ghost-accent, #ffb703);
+}
+
+.ghost-name {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-ivory);
+  white-space: nowrap;
+}
+
+@keyframes cardFlyWhoosh {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.08) rotate(0deg);
+  }
+  70% {
+    opacity: 0.95;
+    transform: translate(calc(-50% + var(--ghost-dx) * 0.85), calc(-50% + var(--ghost-dy) * 0.85))
+      scale(0.68) rotate(12deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--ghost-dx)), calc(-50% + var(--ghost-dy))) scale(0.22)
+      rotate(24deg);
+  }
+}
+
+/* Staggered Card Deal-In Cascade */
+.hoyo-card.anim-card-deal {
+  animation: cardDealIn 280ms var(--ease-snap) backwards;
+  animation-delay: calc(var(--card-idx, 0) * 50ms);
+}
+
+@keyframes cardDealIn {
+  0% {
+    opacity: 0;
+    transform: translateY(28px) scale(0.86) rotate(var(--card-tilt, 0deg));
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(var(--card-tilt, 0deg));
+  }
+}
+
+/* Ambient Quarry Furnace Embers & Living Sky Mood Particles */
+.stage-particles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: calc(var(--z-sky-overlay) + 2);
+}
+
+.stage-mote {
+  position: absolute;
+  border-radius: 50%;
+  opacity: 0;
+}
+
+.stage-mote.is-furnace-ember {
+  width: 5px;
+  height: 5px;
+  background: #ff9f43;
+  box-shadow: 0 0 10px #f95738, 0 0 4px #ffd166;
+  bottom: 8%;
+  animation: emberRise 4.2s ease-in infinite;
+}
+
+.stage-mote.is-sky-mote {
+  width: 4px;
+  height: 4px;
+  background: rgba(255, 220, 150, 0.85);
+  box-shadow: 0 0 8px rgba(255, 183, 3, 0.7);
+  animation: skyDrift 6.4s ease-in-out infinite;
+}
+
+.stage-particles.sky-dawn .is-sky-mote {
+  background: #ffb8a4;
+  box-shadow: 0 0 8px rgba(244, 140, 114, 0.75);
+}
+
+.stage-particles.sky-peak .is-sky-mote {
+  width: 5px;
+  height: 5px;
+  background: #ffe999;
+  box-shadow: 0 0 12px rgba(255, 183, 3, 0.95);
+}
+
+.stage-particles.sky-dusk .is-sky-mote {
+  background: #ff8ca3;
+  box-shadow: 0 0 9px rgba(200, 90, 110, 0.8);
+}
+
+.stage-particles.sky-night .is-sky-mote {
+  background: #8fd4ff;
+  box-shadow: 0 0 10px rgba(86, 207, 225, 0.9);
+}
+
+.mote-0 { left: 10%; top: 24%; animation-delay: 0s; }
+.mote-1 { left: 26%; top: 52%; animation-delay: -1.4s; }
+.mote-2 { left: 42%; top: 30%; animation-delay: -2.8s; }
+.mote-3 { left: 56%; top: 64%; animation-delay: -0.8s; }
+.mote-4 { left: 32%; top: 76%; animation-delay: -3.9s; }
+.mote-5 { left: 18%; top: 42%; animation-delay: -5.1s; }
+.mote-6 { left: 72%; animation-delay: -0.4s; }
+.mote-7 { left: 81%; animation-delay: -1.6s; }
+.mote-8 { left: 89%; animation-delay: -2.9s; }
+.mote-9 { left: 76%; animation-delay: -3.5s; }
+
+@keyframes emberRise {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.6);
+  }
+  20% {
+    opacity: 0.95;
+  }
+  75% {
+    opacity: 0.7;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-28px, -170px) scale(0.25);
+  }
+}
+
+@keyframes skyDrift {
+  0%,
+  100% {
+    opacity: 0;
+    transform: translate(0, 12px) scale(0.6);
+  }
+  25% {
+    opacity: 0.85;
+  }
+  75% {
+    opacity: 0.65;
+  }
+  95% {
+    opacity: 0;
+    transform: translate(34px, -38px) scale(1.1);
+  }
+}
+
+
 
 
