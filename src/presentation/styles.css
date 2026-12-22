@@ -2570,3 +2570,116 @@ body,
   }
 }
 
+/* Desktop default: show full EXPOSED alert text */
+.exposed-label-short {
+  display: none;
+}
+
+/* =========================================================================
+   FINAL 844x390 MOBILE LANDSCAPE OVERLAP POLISH (max-width: 900px / max-height: 450px)
+   1) Clean gap between Sky Sundial & Foreman Boss Panel
+   2) Compact EXPOSED banner cleanly left of Sky Sundial
+   3) Tightened 3-hero Rearguard stack clearing badges & bottom inspect strip
+   ========================================================================= */
+@media (max-width: 900px), (max-height: 450px) {
+  .sky-forecast-widget {
+    left: 41%;
+    min-width: 164px;
+    max-width: 186px;
+    padding: 2px 8px 3px;
+  }
+
+  .sky-arc-svg {
+    width: 110px;
+    height: 28px;
+  }
+
+  .sky-flavor-line {
+    max-width: 170px;
+  }
+
+  .boss-stage-side {
+    align-items: flex-end;
+    padding: 4px 8px 4px 2px;
+  }
+
+  .boss-hud-panel {
+    width: 100%;
+    max-width: 318px;
+  }
+
+  .vanguard-exposed-banner {
+    top: 4px;
+    left: 6px;
+    padding: 2px 7px;
+    gap: 4px;
+    font-size: 9px;
+    max-width: 224px;
+    white-space: nowrap;
+  }
+
+  .exposed-label-full {
+    display: none;
+  }
+
+  .exposed-label-short {
+    display: inline;
+  }
+}
+
+@media (max-height: 450px) {
+  .formation-slot.row-vanguard {
+    width: 124px;
+    transform: translate(-50%, -50%) scale(0.92);
+  }
+
+  .formation-slot.row-rearguard {
+    width: 118px;
+    transform: translate(-50%, -50%) scale(0.78);
+  }
+
+  .standee-stage {
+    height: 42px;
+    width: 48px;
+  }
+
+  .wide-open-badge {
+    top: -11px;
+    font-size: 8px;
+    padding: 1px 4px;
+  }
+
+  /* 3-hero Rearguard & Vanguard slots with clear gap above bottom inspect strip */
+  .formation-slot.slot-P4 {
+    left: 15%;
+    top: 28%;
+    z-index: 12;
+  }
+  .formation-slot.slot-P5 {
+    left: 43%;
+    top: 55%;
+    z-index: 14;
+  }
+  .formation-slot.slot-P6 {
+    left: 15%;
+    top: 59%;
+    z-index: 15;
+  }
+  .formation-slot.slot-P1 {
+    left: 68%;
+    top: 29%;
+    z-index: 11;
+  }
+  .formation-slot.slot-P2 {
+    left: 80%;
+    top: 47%;
+    z-index: 13;
+  }
+  .formation-slot.slot-P3 {
+    left: 68%;
+    top: 62%;
+    z-index: 15;
+  }
+}
+
+

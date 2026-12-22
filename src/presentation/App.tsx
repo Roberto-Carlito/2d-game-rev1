@@ -1202,8 +1202,11 @@ export const App: React.FC = () => {
           {/* PULSING EXPOSED WARNING WHEN VANGUARD IS EMPTY */}
           {vanguardEmpty && (
             <div className="vanguard-exposed-banner" role="alert">
-              <ShatteredShieldIconSvg size={15} />
-              <span>EXPOSED — VANGUARD EMPTY! REARGUARD TAKES FRONT HITS</span>
+              <ShatteredShieldIconSvg size={14} />
+              <span className="exposed-label-full">
+                EXPOSED — VANGUARD EMPTY! REARGUARD TAKES FRONT HITS
+              </span>
+              <span className="exposed-label-short">VANGUARD EMPTY — EXPOSED</span>
             </div>
           )}
 
