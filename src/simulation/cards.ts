@@ -136,8 +136,8 @@ export const CARD_DEFS: Record<CardId, CardDef> = {
     type: 'ultimate',
     targetRule: 'all_enemies',
     retain: true,
-    highNoonOnly: { mod: 5, rem: 3 },
-    summary: 'RETAIN. HIGH NOON ONLY (Turns 3, 8, 13...). Massive D20 Solar AoE + Scorched.',
+    skyPhaseOnly: 'peak',
+    summary: 'RETAIN. PEAK SKY ONLY. Massive D20 Solar AoE + Scorched.',
     tierSummaries: {
       nat1: 'FAIL! 8 splash to random ally + inject Weak in the Knees into hand',
       oops: 'FAIL! 6 DMG all + 4 splash to random ally',

@@ -9,7 +9,11 @@ import {
   LiliSignatureMode,
   PlayerIntent,
   RecipientScope,
+  RowPosition,
   SelectableLiliMode,
+  SkyClue,
+  SkyCycleState,
+  SkyPhase,
   StatusId,
   TargetRule,
   UnitId,
@@ -21,6 +25,15 @@ import { COMBO_TAG_STATUS_IDS, STATUS_META } from './statusMeta';
 import { cleanupHandForEndTurn, drawCards, MAX_HAND_SIZE } from './systems/deck';
 import { createCoreTrioAndForeman } from './units';
 
+export const QUARRY_RIG_SKY_TRACK: SkyPhase[] = [
+  'dawn',
+  'peak',
+  'night',
+  'night',
+  'peak',
+  'dusk',
+];
+
 export interface OpExecutionContext {
   state: GameState;
   actor: UnitState;
@@ -28,6 +41,8 @@ export interface OpExecutionContext {
   rng: RngFn;
   reactiveTracker: ReactiveLowHpTracker;
   enemyDamageOverride?: number;
+  targetUnitsOverride?: UnitState[];
+  lastActualVictim?: UnitState;
 }
 
 interface ReactiveLowHpTracker {
@@ -66,6 +81,179 @@ export function hasBlocksActionsAndCleanses(unit: UnitState): boolean {
 
 export function isHighNoonTurn(turn: number, rule: { mod: number; rem: number }): boolean {
   return turn % rule.mod === rule.rem;
+}
+
+export function computeSkyClue(current: SkyPhase, next: SkyPhase): SkyClue {
+  if (next === current) {
+    return 'anomalous';
+  }
+  if ((current === 'night' && next === 'peak') || (current === 'peak' && next === 'night')) {
+    return 'anomalous';
+  }
+  if (
+    next === 'peak' ||
+    (current === 'night' && next === 'dawn') ||
+    (current === 'dusk' && next === 'dawn')
+  ) {
+    return 'brightening';
+  }
+  return 'dimming';
+}
+
+export function createSkyCycleState(
+  dungeonId = 'dungeon.quarry_rig',
+  track: SkyPhase[] = QUARRY_RIG_SKY_TRACK
+): SkyCycleState {
+  const safeTrack: SkyPhase[] = track.length > 0 ? [...track] : [...QUARRY_RIG_SKY_TRACK];
+  const currentPhase = safeTrack[0];
+  const nextPhase = safeTrack[1 % safeTrack.length];
+  return {
+    dungeonId,
+    track: safeTrack,
+    currentPhase,
+    nextClue: computeSkyClue(currentPhase, nextPhase),
+    history: [{ turn: 1, phase: currentPhase }],
+  };
+}
+
+export function advanceSkyCycle(skyCycle: SkyCycleState, turn: number): void {
+  const len = skyCycle.track.length;
+  if (len === 0) return;
+  const idx = (turn - 1) % len;
+  const nextIdx = turn % len;
+  const currentPhase = skyCycle.track[idx];
+  const nextPhase = skyCycle.track[nextIdx];
+  skyCycle.currentPhase = currentPhase;
+  skyCycle.nextClue = computeSkyClue(currentPhase, nextPhase);
+  skyCycle.history.push({ turn, phase: currentPhase });
+}
+
+export function getUnitRow(unit: UnitState): RowPosition {
+  return unit.row ?? 'vanguard';
+}
+
+export function isVanguardEmpty(state: GameState): boolean {
+  return !state.units.some(
+    (u) => u.faction === 'party' && u.hp > 0 && getUnitRow(u) === 'vanguard'
+  );
+}
+
+export function getEffectiveFrontUnits(state: GameState): UnitState[] {
+  const vanguard = state.units.filter(
+    (u) => u.faction === 'party' && u.hp > 0 && getUnitRow(u) === 'vanguard'
+  );
+  if (vanguard.length > 0) return vanguard;
+  return state.units.filter(
+    (u) => u.faction === 'party' && u.hp > 0 && getUnitRow(u) === 'rearguard'
+  );
+}
+
+export function getRearguardUnits(state: GameState): UnitState[] {
+  return state.units.filter(
+    (u) => u.faction === 'party' && u.hp > 0 && getUnitRow(u) === 'rearguard'
+  );
+}
+
+export function isUnitWideOpen(state: GameState, unit: UnitState): boolean {
+  if (!unit.wideOpenWhenUnshieldedInFront || unit.hp <= 0) {
+    return false;
+  }
+  if (getUnitRow(unit) === 'vanguard') {
+    return true;
+  }
+  return !state.units.some(
+    (u) =>
+      u.faction === unit.faction &&
+      u.hp > 0 &&
+      u.id !== unit.id &&
+      getUnitRow(u) === 'vanguard'
+  );
+}
+
+export function getActiveActionIntent(enemy: UnitState): EnemyIntentDef | undefined {
+  const intents = enemy.intents ?? [];
+  if (intents.length === 0) return undefined;
+  if (enemy.actionIntentId) {
+    const found = intents.find((i) => i.id === enemy.actionIntentId);
+    if (found) return found;
+  }
+  const idx = (enemy.intentIndex ?? 0) % intents.length;
+  return intents[idx];
+}
+
+export function getActiveBonusIntent(enemy: UnitState): EnemyIntentDef | undefined {
+  const bonusIntents = enemy.bonusIntents ?? [];
+  if (bonusIntents.length === 0) return undefined;
+  if (enemy.bonusIntentId) {
+    const found = bonusIntents.find((i) => i.id === enemy.bonusIntentId);
+    if (found) return found;
+  }
+  return bonusIntents[0];
+}
+
+export function selectEnemyIntentsForTurn(state: GameState, enemy: UnitState): void {
+  const intents = enemy.intents ?? [];
+  if (intents.length > 0) {
+    const findIntent = (id: string) => intents.find((i) => i.id === id);
+    const livingParty = state.units.filter((u) => u.faction === 'party' && u.hp > 0);
+    const vanguardEmpty = isVanguardEmpty(state);
+    const anyWideOpen = livingParty.some((u) => isUnitWideOpen(state, u));
+    const anyLowUnblocked = livingParty.some((u) => u.block === 0 && u.hp < u.maxHp * 0.5);
+    const anyRearguardUnprotected =
+      !vanguardEmpty &&
+      livingParty.some((u) => getUnitRow(u) === 'rearguard' && u.block === 0);
+
+    let chosen: EnemyIntentDef | undefined;
+    // Priority 1: Exposed / Wide Open / (0 BLK & <50% HP) -> Rivet Slam
+    if ((vanguardEmpty || anyWideOpen || anyLowUnblocked) && findIntent('intent.rivet_slam')) {
+      chosen = findIntent('intent.rivet_slam');
+    } else if (
+      // Priority 2: Rearguard unprotected / setup -> Hook Pull
+      anyRearguardUnprotected &&
+      enemy.lastActionIntentId === 'intent.haymaker' &&
+      !enemy.lastActionInterrupted &&
+      findIntent('intent.hook_pull')
+    ) {
+      chosen = findIntent('intent.hook_pull');
+    } else if (
+      // Priority 3: If Haymaker interrupted last turn -> Rivet Slam
+      enemy.lastActionInterrupted &&
+      enemy.lastActionIntentId === 'intent.haymaker' &&
+      findIntent('intent.rivet_slam')
+    ) {
+      chosen = findIntent('intent.rivet_slam');
+    } else {
+      // Priority 4: Else Haymaker (or first available intent)
+      chosen = findIntent('intent.haymaker') ?? intents[0];
+    }
+
+    if (chosen) {
+      enemy.actionIntentId = chosen.id;
+      const idx = intents.findIndex((i) => i.id === chosen!.id);
+      if (idx >= 0) {
+        enemy.intentIndex = idx;
+      }
+    }
+  }
+
+  const bonusIntents = enemy.bonusIntents ?? [];
+  if (bonusIntents.length > 0) {
+    const findBonus = (id: string) => bonusIntents.find((i) => i.id === id);
+    const lowHp = enemy.hp < enemy.maxHp * 0.75;
+    const heavyBurstLastTurn = (enemy.damageTakenLastPlayerPhase ?? 0) >= 20;
+    const canBrace = enemy.lastBonusIntentId !== 'intent.brace_rig';
+
+    let chosenBonus: EnemyIntentDef | undefined;
+    if ((lowHp || heavyBurstLastTurn) && canBrace && findBonus('intent.brace_rig')) {
+      chosenBonus = findBonus('intent.brace_rig');
+    } else {
+      chosenBonus = findBonus('intent.stoke_furnace') ?? bonusIntents[0];
+    }
+
+    if (chosenBonus) {
+      enemy.bonusIntentId = chosenBonus.id;
+    }
+  }
 }
 
 function allocateInjectedCard(state: GameState, cardId: CardId): CardInstance {
@@ -175,6 +363,7 @@ interface ApplyDamageOptions {
   consumeHoned?: boolean;
   isHostileIntent?: boolean;
   reactiveTracker?: ReactiveLowHpTracker;
+  rng?: RngFn;
 }
 
 function applyDamage(opts: ApplyDamageOptions): { actualVictim: UnitState; totalDamage: number; hpLoss: number } {
@@ -237,6 +426,11 @@ function applyDamage(opts: ApplyDamageOptions): { actualVictim: UnitState; total
     dmg += 2;
   }
 
+  // GM Wide Open (+50% DMG taken when no living ally/summon is in Vanguard in front of him)
+  if (actor.faction === 'hostile' && isUnitWideOpen(state, actualVictim)) {
+    dmg = Math.floor(dmg * 1.5);
+  }
+
   if (actualVictim.id !== victim.id) {
     state.recentEvents.push({
       type: 'REACTION_TRIGGERED',
@@ -257,6 +451,48 @@ function applyDamage(opts: ApplyDamageOptions): { actualVictim: UnitState; total
   const hpLoss = dmg - absorbed;
   actualVictim.block -= absorbed;
   actualVictim.hp = Math.max(0, actualVictim.hp - hpLoss);
+
+  // Track Player Phase damage & direct attack hits on hostile units (for Bonus Action & Reaction)
+  if (actor.faction === 'party' && actualVictim.faction === 'hostile') {
+    if (dmg > 0) {
+      actualVictim.damageTakenLastPlayerPhase =
+        (actualVictim.damageTakenLastPlayerPhase ?? 0) + dmg;
+    }
+    if (isAttack) {
+      actualVictim.directHitsTakenThisPlayerPhase =
+        (actualVictim.directHitsTakenThisPlayerPhase ?? 0) + 1;
+      if (
+        actualVictim.hp > 0 &&
+        actualVictim.reactionArmed &&
+        actualVictim.reactionDef &&
+        actualVictim.reactionDef.trigger === 'direct_attack_hits' &&
+        actualVictim.directHitsTakenThisPlayerPhase >= actualVictim.reactionDef.hitThreshold
+      ) {
+        const reaction = actualVictim.reactionDef;
+        actualVictim.reactionArmed = false;
+        const attackerPoolBefore = actor.hp + actor.block;
+        const enemyBlockBefore = actualVictim.block;
+        executeOps(reaction.ops, {
+          state,
+          actor: actualVictim,
+          target: actor,
+          rng: opts.rng ?? (() => 0.5),
+          reactiveTracker: reactiveTracker ?? { allyHit40: false, selfHit40: false },
+        });
+        const reactionDamage = Math.max(0, attackerPoolBefore - (actor.hp + actor.block));
+        const reactionBlockGained = Math.max(0, actualVictim.block - enemyBlockBefore);
+        state.recentEvents.push({
+          type: 'ENEMY_REACTION_TRIGGERED',
+          enemyId: actualVictim.id,
+          reactionId: reaction.id,
+          reactionName: reaction.name,
+          targetId: actor.id,
+          damage: reactionDamage,
+          blockGained: reactionBlockGained,
+        });
+      }
+    }
+  }
 
   // Step 4: Wide Open reactive flaw injection on unblocked hostile HP loss
   if (
@@ -296,7 +532,7 @@ function applyDamage(opts: ApplyDamageOptions): { actualVictim: UnitState; total
 }
 
 export function computeHostileIntentDamage(enemy: UnitState, baseDamage: number): number {
-  let dmg = baseDamage;
+  let dmg = baseDamage + (enemy.nextAttackDamageBonus ?? 0);
   if ((enemy.statuses['status.rattled'] ?? 0) > 0) {
     dmg -= 3;
   }
@@ -417,7 +653,7 @@ export const OP_HANDLERS: { [K in CardOp['op']]: OpHandler<Extract<CardOp, { op:
     const isAttack = op.isAttack ?? false;
     const baseAmount =
       isHostile && ctx.enemyDamageOverride !== undefined ? ctx.enemyDamageOverride : op.amount;
-    applyDamage({
+    const result = applyDamage({
       state: ctx.state,
       actor: ctx.actor,
       victim,
@@ -429,12 +665,16 @@ export const OP_HANDLERS: { [K in CardOp['op']]: OpHandler<Extract<CardOp, { op:
       consumeHoned: op.consumeHoned ?? true,
       isHostileIntent: isHostile,
       reactiveTracker: ctx.reactiveTracker,
+      rng: ctx.rng,
     });
+    ctx.lastActualVictim = result.actualVictim;
   },
 
   damage_all: (op, ctx) => {
     const enemyFaction = ctx.actor.faction === 'party' ? 'hostile' : 'party';
-    const victims = ctx.state.units.filter((u) => u.faction === enemyFaction && u.hp > 0);
+    const victims = ctx.targetUnitsOverride
+      ? ctx.targetUnitsOverride.filter((u) => u.hp > 0)
+      : ctx.state.units.filter((u) => u.faction === enemyFaction && u.hp > 0);
     if (victims.length === 0) return;
 
     const isHostile = ctx.actor.faction === 'hostile';
@@ -463,6 +703,7 @@ export const OP_HANDLERS: { [K in CardOp['op']]: OpHandler<Extract<CardOp, { op:
         consumeHoned: false,
         isHostileIntent: isHostile,
         reactiveTracker: ctx.reactiveTracker,
+        rng: ctx.rng,
       });
     }
   },
@@ -510,6 +751,7 @@ export const OP_HANDLERS: { [K in CardOp['op']]: OpHandler<Extract<CardOp, { op:
       allowIntercept: false,
       applyMarkedBonus: false,
       reactiveTracker: ctx.reactiveTracker,
+      rng: ctx.rng,
     });
   },
 
@@ -572,6 +814,7 @@ export const OP_HANDLERS: { [K in CardOp['op']]: OpHandler<Extract<CardOp, { op:
           allowIntercept: false,
           applyMarkedBonus: false,
           reactiveTracker: ctx.reactiveTracker,
+          rng: ctx.rng,
         });
       }
     }
@@ -596,6 +839,7 @@ export const OP_HANDLERS: { [K in CardOp['op']]: OpHandler<Extract<CardOp, { op:
         allowIntercept: false,
         applyMarkedBonus: false,
         reactiveTracker: ctx.reactiveTracker,
+        rng: ctx.rng,
       });
       applyStatusToUnit(ctx.target, 'status.asleep', op.bossIntentPenaltyStacks);
     } else {
@@ -607,6 +851,25 @@ export const OP_HANDLERS: { [K in CardOp['op']]: OpHandler<Extract<CardOp, { op:
     ctx.actor.nextTurnZeroEnergy = true;
     ctx.actor.statuses['status.comatose'] = 1;
     ctx.actor.comatoseStage = 'skip_turn';
+  },
+
+  buff_next_attack: (op, ctx) => {
+    ctx.actor.nextAttackDamageBonus = (ctx.actor.nextAttackDamageBonus ?? 0) + op.amount;
+  },
+
+  pull_to_row: (op, ctx) => {
+    const victim = ctx.lastActualVictim ?? ctx.target;
+    if (!victim || victim.hp <= 0) return;
+    const fromRow = getUnitRow(victim);
+    if (fromRow === op.row) return;
+    victim.row = op.row;
+    ctx.state.recentEvents.push({
+      type: 'UNIT_PULLED_TO_ROW',
+      enemyId: ctx.actor.id,
+      targetId: victim.id,
+      fromRow,
+      toRow: op.row,
+    });
   },
 };
 
@@ -702,6 +965,9 @@ export function canPlayCard(
   if (def.type === 'flaw' || def.unplayable) {
     return { ok: false, reason: 'Flaw cards cannot be played' };
   }
+  if (def.skyPhaseOnly && state.skyCycle.currentPhase !== def.skyPhaseOnly) {
+    return { ok: false, reason: `Requires ${def.skyPhaseOnly.toUpperCase()} sky phase` };
+  }
   if (def.highNoonOnly && !isHighNoonTurn(state.turn, def.highNoonOnly)) {
     return { ok: false, reason: 'HIGH NOON ONLY (Turns 3, 8, 13...)' };
   }
@@ -716,6 +982,62 @@ export function canPlayCard(
   }
 
   return { ok: true, cardDef: def };
+}
+
+export function canUseSnore(
+  state: GameState,
+  actorId: UnitId
+): { ok: boolean; reason?: string } {
+  if (state.outcome !== 'ongoing') return { ok: false, reason: 'Combat ended' };
+  const actor = getUnit(state, actorId);
+  if (!actor || actor.faction !== 'party' || actor.hp <= 0) {
+    return { ok: false, reason: 'Invalid actor' };
+  }
+  if (actor.ready) return { ok: false, reason: 'Hero is marked READY' };
+  if ((actor.statuses['status.comatose'] ?? 0) <= 0) {
+    return { ok: false, reason: 'Requires Comatose' };
+  }
+  if (actor.snoreUsedThisTurn) {
+    return { ok: false, reason: 'Already used SNORE this turn' };
+  }
+  return { ok: true };
+}
+
+export function canMoveRow(
+  state: GameState,
+  unitId: UnitId
+): { ok: boolean; reason?: string } {
+  if (state.outcome !== 'ongoing') return { ok: false, reason: 'Combat ended' };
+  const unit = getUnit(state, unitId);
+  if (!unit || unit.faction !== 'party' || unit.hp <= 0) {
+    return { ok: false, reason: 'Invalid unit' };
+  }
+  if (unit.ready) return { ok: false, reason: 'Hero is marked READY' };
+  if (hasBlocksActionsAndCleanses(unit)) {
+    return { ok: false, reason: 'Comatose hero cannot self-move' };
+  }
+  if (unit.rowActionUsedThisTurn) {
+    return { ok: false, reason: 'Row action already used this turn' };
+  }
+  return { ok: true };
+}
+
+export function canSwapRow(
+  state: GameState,
+  unitId: UnitId,
+  allyId: UnitId
+): { ok: boolean; reason?: string } {
+  const base = canMoveRow(state, unitId);
+  if (!base.ok) return base;
+  const unit = getUnit(state, unitId)!;
+  const ally = getUnit(state, allyId);
+  if (!ally || ally.faction !== 'party' || ally.hp <= 0 || ally.id === unit.id) {
+    return { ok: false, reason: 'Invalid ally' };
+  }
+  if (getUnitRow(ally) === getUnitRow(unit)) {
+    return { ok: false, reason: 'Ally must be in the opposite row' };
+  }
+  return { ok: true };
 }
 
 export function getActiveSignatureCardDef(actor: UnitState): CardDef | undefined {
@@ -820,25 +1142,113 @@ function resolveEnemyTarget(
   enemy: UnitState,
   intent: EnemyIntentDef,
   rng: RngFn
-): { primaryTarget?: UnitState; targetIds: UnitId[] } {
+): { primaryTarget?: UnitState; targetUnits?: UnitState[]; targetIds: UnitId[] } {
   const livingParty = state.units.filter((u) => u.faction === 'party' && u.hp > 0);
-  switch (intent.telegraph.target) {
-    case 'self':
-      return { primaryTarget: enemy, targetIds: [enemy.id] };
-    case 'all_party':
-      return { targetIds: livingParty.map((u) => u.id) };
-    case 'lowest_hp_party': {
-      if (livingParty.length === 0) return { targetIds: [] };
-      const sorted = [...livingParty].sort((a, b) => a.hp - b.hp);
-      return { primaryTarget: sorted[0], targetIds: [sorted[0].id] };
-    }
-    case 'random_party': {
-      if (livingParty.length === 0) return { targetIds: [] };
-      const idx = Math.floor(rng() * livingParty.length);
-      const chosen = livingParty[Math.max(0, Math.min(livingParty.length - 1, idx))];
-      return { primaryTarget: chosen, targetIds: [chosen.id] };
+  if (intent.telegraph.target === 'self') {
+    return { primaryTarget: enemy, targetUnits: [enemy], targetIds: [enemy.id] };
+  }
+  if (livingParty.length === 0) {
+    return { targetUnits: [], targetIds: [] };
+  }
+
+  if (intent.rowTarget) {
+    switch (intent.rowTarget) {
+      case 'vanguard_only': {
+        const front = getEffectiveFrontUnits(state);
+        if (intent.kind === 'aoe') {
+          return { targetUnits: front, targetIds: front.map((u) => u.id) };
+        }
+        const sorted = [...front].sort((a, b) => a.hp - b.hp);
+        return { primaryTarget: sorted[0], targetUnits: [sorted[0]], targetIds: [sorted[0].id] };
+      }
+      case 'rearguard_priority': {
+        const rear = getRearguardUnits(state);
+        const pool = rear.length > 0 ? rear : getEffectiveFrontUnits(state);
+        if (intent.kind === 'aoe') {
+          return { targetUnits: pool, targetIds: pool.map((u) => u.id) };
+        }
+        // Prefer unprotected (0 BLK) lowest-HP target in pool
+        const unprotected = pool.filter((u) => u.block === 0);
+        const candidates = unprotected.length > 0 ? unprotected : pool;
+        const sorted = [...candidates].sort((a, b) => a.hp - b.hp);
+        return { primaryTarget: sorted[0], targetUnits: [sorted[0]], targetIds: [sorted[0].id] };
+      }
+      case 'lowest_hp': {
+        // Rivet Slam priority: Wide Open -> exposed / (0 BLK & <50% HP) -> lowest-HP Front
+        const wideOpenUnits = livingParty.filter((u) => isUnitWideOpen(state, u));
+        if (wideOpenUnits.length > 0) {
+          const sorted = [...wideOpenUnits].sort((a, b) => a.hp - b.hp);
+          return { primaryTarget: sorted[0], targetUnits: [sorted[0]], targetIds: [sorted[0].id] };
+        }
+        const front = getEffectiveFrontUnits(state);
+        const lowUnblockedFront = front.filter((u) => u.block === 0 && u.hp < u.maxHp * 0.5);
+        const pool = lowUnblockedFront.length > 0 ? lowUnblockedFront : front;
+        const sorted = [...pool].sort((a, b) => a.hp - b.hp);
+        return { primaryTarget: sorted[0], targetUnits: [sorted[0]], targetIds: [sorted[0].id] };
+      }
+      case 'all_rows': {
+        return { targetUnits: livingParty, targetIds: livingParty.map((u) => u.id) };
+      }
     }
   }
+
+  switch (intent.telegraph.target) {
+    case 'all_party':
+      return { targetUnits: livingParty, targetIds: livingParty.map((u) => u.id) };
+    case 'lowest_hp_party': {
+      const sorted = [...livingParty].sort((a, b) => a.hp - b.hp);
+      return { primaryTarget: sorted[0], targetUnits: [sorted[0]], targetIds: [sorted[0].id] };
+    }
+    case 'random_party': {
+      const idx = Math.floor(rng() * livingParty.length);
+      const chosen = livingParty[Math.max(0, Math.min(livingParty.length - 1, idx))];
+      return { primaryTarget: chosen, targetUnits: [chosen], targetIds: [chosen.id] };
+    }
+  }
+}
+
+function executeEnemyIntent(
+  state: GameState,
+  enemy: UnitState,
+  intent: EnemyIntentDef,
+  slot: 'action' | 'bonus',
+  rng: RngFn
+): void {
+  const { primaryTarget, targetUnits, targetIds } = resolveEnemyTarget(state, enemy, intent, rng);
+  const tracker: ReactiveLowHpTracker = { allyHit40: false, selfHit40: false };
+
+  let effectiveDamage: number | undefined;
+  if (intent.telegraph.baseAmount !== undefined) {
+    effectiveDamage = computeHostileIntentDamage(enemy, intent.telegraph.baseAmount);
+    // Consume Stoke Furnace (+nextAttackDamageBonus) on executing an attacking intent
+    if ((enemy.nextAttackDamageBonus ?? 0) > 0) {
+      enemy.nextAttackDamageBonus = 0;
+    }
+  }
+
+  const blockBefore = enemy.block;
+  executeOps(intent.ops, {
+    state,
+    actor: enemy,
+    target: primaryTarget,
+    rng,
+    reactiveTracker: tracker,
+    enemyDamageOverride: effectiveDamage,
+    targetUnitsOverride: targetUnits,
+  });
+  finalizeReactiveLowHpUnlock(state, tracker);
+
+  const blockGained = enemy.block > blockBefore ? enemy.block - blockBefore : undefined;
+  state.recentEvents.push({
+    type: 'ENEMY_ACTION',
+    enemyId: enemy.id,
+    intentId: intent.id,
+    intentName: intent.name,
+    slot,
+    targetIds,
+    effectiveDamage,
+    blockGained,
+  });
 }
 
 function runEndOfTurnSequence(state: GameState, rng: RngFn): void {
@@ -880,75 +1290,60 @@ function runEndOfTurnSequence(state: GameState, rng: RngFn): void {
     }
   }
 
-  // 2. Enemy Turn
+  // 2. Enemy Turn (Action + Bonus Action; Reaction resets at Enemy Turn start)
   for (const enemy of state.units) {
     if (enemy.faction !== 'hostile' || enemy.hp <= 0) continue;
-    // Reset enemy block = 0 at start of its Enemy Turn
+    // Reset enemy block = 0 and re-arm Reaction at start of Enemy Turn
     enemy.block = 0;
+    enemy.reactionArmed = Boolean(enemy.reactionDef);
+    enemy.directHitsTakenThisPlayerPhase = 0;
 
-    const intents = enemy.intents ?? [];
-    if (intents.length === 0) continue;
-    const idx = (enemy.intentIndex ?? 0) % intents.length;
-    const intent = intents[idx];
-
-    const isInterrupted =
-      intent.interruptIf !== undefined &&
-      intent.interruptIf.length > 0 &&
-      intent.interruptIf.every((s) => (enemy.statuses[s] ?? 0) > 0);
-
+    const actionIntent = getActiveActionIntent(enemy);
     const isAsleepMob = !enemy.isBoss && (enemy.statuses['status.asleep'] ?? 0) > 0;
 
-    if (isInterrupted) {
-      state.recentEvents.push({
-        type: 'ENEMY_STAGGERED',
-        enemyId: enemy.id,
-        intentId: intent.id,
-        intentName: intent.name,
-        reason: intent.interruptIf!.map((s) => STATUS_META[s]?.shortCode ?? s).join(' + '),
-      });
-    } else if (isAsleepMob) {
-      state.recentEvents.push({
-        type: 'ENEMY_STAGGERED',
-        enemyId: enemy.id,
-        intentId: intent.id,
-        intentName: intent.name,
-        reason: 'SLP',
-      });
-    } else {
-      const { primaryTarget, targetIds } = resolveEnemyTarget(state, enemy, intent, rng);
-      const tracker: ReactiveLowHpTracker = { allyHit40: false, selfHit40: false };
+    if (actionIntent) {
+      const isInterrupted =
+        actionIntent.interruptIf !== undefined &&
+        actionIntent.interruptIf.length > 0 &&
+        actionIntent.interruptIf.every((s) => (enemy.statuses[s] ?? 0) > 0);
 
-      let effectiveDamage: number | undefined;
-      if (intent.telegraph.baseAmount !== undefined) {
-        effectiveDamage = computeHostileIntentDamage(enemy, intent.telegraph.baseAmount);
+      enemy.lastActionIntentId = actionIntent.id;
+      enemy.lastActionInterrupted = isInterrupted;
+
+      if (isInterrupted) {
+        state.recentEvents.push({
+          type: 'ENEMY_STAGGERED',
+          enemyId: enemy.id,
+          intentId: actionIntent.id,
+          intentName: actionIntent.name,
+          reason: actionIntent.interruptIf!.map((s) => STATUS_META[s]?.shortCode ?? s).join(' + '),
+        });
+      } else if (isAsleepMob) {
+        state.recentEvents.push({
+          type: 'ENEMY_STAGGERED',
+          enemyId: enemy.id,
+          intentId: actionIntent.id,
+          intentName: actionIntent.name,
+          reason: 'SLP',
+        });
+      } else {
+        executeEnemyIntent(state, enemy, actionIntent, 'action', rng);
       }
 
-      const blockBefore = enemy.block;
-      executeOps(intent.ops, {
-        state,
-        actor: enemy,
-        target: primaryTarget,
-        rng,
-        reactiveTracker: tracker,
-        enemyDamageOverride: effectiveDamage,
-      });
-      finalizeReactiveLowHpUnlock(state, tracker);
-
-      const blockGained = enemy.block > blockBefore ? enemy.block - blockBefore : undefined;
-      state.recentEvents.push({
-        type: 'ENEMY_ACTION',
-        enemyId: enemy.id,
-        intentId: intent.id,
-        intentName: intent.name,
-        targetIds,
-        effectiveDamage,
-        blockGained,
-      });
+      updateCombatOutcome(state);
+      if (state.outcome !== 'ongoing') return;
     }
 
-    enemy.intentIndex = (idx + 1) % intents.length;
-    updateCombatOutcome(state);
-    if (state.outcome !== 'ongoing') return;
+    // Bonus Action (fires unless mob is asleep)
+    if (!isAsleepMob) {
+      const bonusIntent = getActiveBonusIntent(enemy);
+      if (bonusIntent) {
+        enemy.lastBonusIntentId = bonusIntent.id;
+        executeEnemyIntent(state, enemy, bonusIntent, 'bonus', rng);
+        updateCombatOutcome(state);
+        if (state.outcome !== 'ongoing') return;
+      }
+    }
   }
 
   // 3. End-of-Round Ticks & Decay
@@ -966,6 +1361,7 @@ function runEndOfTurnSequence(state: GameState, rng: RngFn): void {
         allowIntercept: false,
         applyMarkedBonus: false,
         reactiveTracker: eorTracker,
+        rng,
       });
     }
     if (unit.hp > 0) {
@@ -1011,8 +1407,52 @@ function runEndOfTurnSequence(state: GameState, rng: RngFn): void {
     }
   }
 
+  // 4b. Bounded Comatose EoR Wake Check (Pokémon-fair: Turn 1 EoR 11+ wakes clean, Turn 2 EoR guaranteed auto-wake)
+  for (const unit of state.units) {
+    if (unit.faction !== 'party' || unit.hp <= 0) continue;
+    if ((unit.statuses['status.comatose'] ?? 0) <= 0) continue;
+
+    if (unit.comatoseStage === 'turn_1') {
+      const { roll, tier } = rollD20(rng);
+      if (roll >= 11) {
+        delete unit.statuses['status.comatose'];
+        unit.comatoseStage = undefined;
+        state.recentEvents.push({
+          type: 'COMATOSE_WAKE_CHECK',
+          unitId: unit.id,
+          roll,
+          tier,
+          wokeCleanly: true,
+          autoWoke: false,
+        });
+      } else {
+        unit.comatoseStage = 'turn_2';
+        state.recentEvents.push({
+          type: 'COMATOSE_WAKE_CHECK',
+          unitId: unit.id,
+          roll,
+          tier,
+          wokeCleanly: false,
+          autoWoke: false,
+        });
+      }
+    } else if (unit.comatoseStage === 'turn_2') {
+      delete unit.statuses['status.comatose'];
+      unit.comatoseStage = undefined;
+      state.recentEvents.push({
+        type: 'COMATOSE_WAKE_CHECK',
+        unitId: unit.id,
+        roll: 20,
+        tier: 'nat20',
+        wokeCleanly: true,
+        autoWoke: true,
+      });
+    }
+  }
+
   // 5. Next Turn Start (turn += 1)
   state.turn += 1;
+  advanceSkyCycle(state.skyCycle, state.turn);
 
   // Clear clear_next_turn statuses on hostiles too (e.g., boss status.asleep 1-rd window)
   for (const hostile of state.units) {
@@ -1036,34 +1476,15 @@ function runEndOfTurnSequence(state: GameState, rng: RngFn): void {
       unit.pendingAdrenalineBlock = 0;
     }
 
-    // Check status.comatose stages
+    // Check status.comatose turn start (+10 BLK, 0E)
     if ((unit.statuses['status.comatose'] ?? 0) > 0) {
       if (unit.comatoseStage === 'skip_turn') {
         unit.block += 10;
         unit.nextTurnZeroEnergy = true;
-        unit.comatoseStage = 'wake_check_pending';
-      } else if (unit.comatoseStage === 'wake_check_pending') {
-        const { roll, tier } = rollD20(rng);
-        delete unit.statuses['status.comatose'];
-        unit.comatoseStage = undefined;
-        if (roll >= 7) {
-          state.recentEvents.push({
-            type: 'COMATOSE_WAKE_CHECK',
-            unitId: unit.id,
-            roll,
-            tier,
-            wokeCleanly: true,
-          });
-        } else {
-          unit.statuses['status.drowsy'] = 1;
-          state.recentEvents.push({
-            type: 'COMATOSE_WAKE_CHECK',
-            unitId: unit.id,
-            roll,
-            tier,
-            wokeCleanly: false,
-          });
-        }
+        unit.comatoseStage = 'turn_1';
+      } else if (unit.comatoseStage === 'turn_2') {
+        unit.block += 10;
+        unit.nextTurnZeroEnergy = true;
       }
     }
 
@@ -1122,6 +1543,8 @@ function runEndOfTurnSequence(state: GameState, rng: RngFn): void {
     unit.attackPlayedThisTurn = false;
     unit.suppressDrowsyThisTurn = false;
     unit.wideOpenTriggeredThisTurn = false;
+    unit.rowActionUsedThisTurn = false;
+    unit.snoreUsedThisTurn = false;
 
     // Natural Signature unlock check
     if (
@@ -1163,13 +1586,27 @@ function runEndOfTurnSequence(state: GameState, rng: RngFn): void {
     drawCards(unit, unit.handSize, rng);
   }
 
-  state.recentEvents.push({ type: 'TURN_STARTED', turn: state.turn });
+  // Select telegraphed Action & Bonus Action for the upcoming Player Phase
+  for (const hostile of state.units) {
+    if (hostile.faction !== 'hostile' || hostile.hp <= 0) continue;
+    selectEnemyIntentsForTurn(state, hostile);
+    hostile.damageTakenLastPlayerPhase = 0;
+  }
+
+  state.recentEvents.push({
+    type: 'TURN_STARTED',
+    turn: state.turn,
+    skyPhase: state.skyCycle.currentPhase,
+    skyClue: state.skyCycle.nextClue,
+  });
 }
 
 export interface CreateGameOptions {
   persistedUltimateCastCount?: number;
   persistedNextAlternatingMode?: SelectableLiliMode;
   skipInitialShuffle?: boolean;
+  skyTrack?: SkyPhase[];
+  dungeonId?: string;
 }
 
 export function createInitialGameState(
@@ -1193,15 +1630,36 @@ export function createInitialGameState(
     }
   }
 
-  return {
+  const skyCycle = createSkyCycleState(
+    options?.dungeonId ?? 'dungeon.quarry_rig',
+    options?.skyTrack ?? QUARRY_RIG_SKY_TRACK
+  );
+
+  const state: GameState = {
     turn: 1,
     outcome: 'ongoing',
     units,
+    skyCycle,
     nextCardSeq: 1,
     ultimateCastCount: options?.persistedUltimateCastCount ?? 0,
     pendingSignatureChoice: undefined,
-    recentEvents: [{ type: 'TURN_STARTED', turn: 1 }],
+    recentEvents: [
+      {
+        type: 'TURN_STARTED',
+        turn: 1,
+        skyPhase: skyCycle.currentPhase,
+        skyClue: skyCycle.nextClue,
+      },
+    ],
   };
+
+  for (const hostile of state.units) {
+    if (hostile.faction === 'hostile' && hostile.hp > 0) {
+      selectEnemyIntentsForTurn(state, hostile);
+    }
+  }
+
+  return state;
 }
 
 export function startNextFight(prevState: GameState, rng: RngFn = Math.random): GameState {
@@ -1368,6 +1826,108 @@ export function applyPlayerIntent(
         actorId: intent.actorId,
         targetId: intent.targetId,
         energyRefunded: 1,
+      });
+      return state;
+    }
+
+    case 'SNORE': {
+      const check = canUseSnore(prevState, intent.actorId);
+      if (!check.ok) {
+        return prevState;
+      }
+
+      const state = cloneGameState(prevState);
+      state.recentEvents = [];
+      const actor = getUnit(state, intent.actorId)!;
+      actor.snoreUsedThisTurn = true;
+
+      const tracker: ReactiveLowHpTracker = { allyHit40: false, selfHit40: false };
+      const livingEnemies = state.units.filter((u) => u.faction === 'hostile' && u.hp > 0);
+      for (const enemy of livingEnemies) {
+        applyDamage({
+          state,
+          actor,
+          victim: enemy,
+          baseAmount: 4,
+          isAttack: false,
+          allowIntercept: false,
+          applyMarkedBonus: false,
+          reactiveTracker: tracker,
+          rng,
+        });
+      }
+
+      const livingAllies = state.units.filter((u) => u.faction === 'party' && u.hp > 0);
+      for (const ally of livingAllies) {
+        applyDamage({
+          state,
+          actor,
+          victim: ally,
+          baseAmount: 2,
+          isAttack: false,
+          allowIntercept: false,
+          applyMarkedBonus: false,
+          reactiveTracker: tracker,
+          rng,
+        });
+      }
+
+      finalizeReactiveLowHpUnlock(state, tracker);
+      state.recentEvents.push({
+        type: 'SNORE_CAST',
+        actorId: actor.id,
+        enemyDamage: 4,
+        allyDamage: 2,
+      });
+      updateCombatOutcome(state);
+      return state;
+    }
+
+    case 'MOVE_ROW': {
+      const check = canMoveRow(prevState, intent.unitId);
+      if (!check.ok) {
+        return prevState;
+      }
+
+      const state = cloneGameState(prevState);
+      state.recentEvents = [];
+      const unit = getUnit(state, intent.unitId)!;
+      const fromRow = getUnitRow(unit);
+      const toRow: RowPosition = fromRow === 'vanguard' ? 'rearguard' : 'vanguard';
+      unit.row = toRow;
+      unit.rowActionUsedThisTurn = true;
+
+      state.recentEvents.push({
+        type: 'ROW_MOVED',
+        unitId: unit.id,
+        fromRow,
+        toRow,
+      });
+      return state;
+    }
+
+    case 'SWAP_ROW': {
+      const check = canSwapRow(prevState, intent.unitId, intent.allyId);
+      if (!check.ok) {
+        return prevState;
+      }
+
+      const state = cloneGameState(prevState);
+      state.recentEvents = [];
+      const unit = getUnit(state, intent.unitId)!;
+      const ally = getUnit(state, intent.allyId)!;
+      const unitPrevRow = getUnitRow(unit);
+      const allyPrevRow = getUnitRow(ally);
+      unit.row = allyPrevRow;
+      ally.row = unitPrevRow;
+      unit.rowActionUsedThisTurn = true;
+
+      state.recentEvents.push({
+        type: 'ROW_SWAPPED',
+        actorId: unit.id,
+        allyId: ally.id,
+        actorNewRow: unit.row,
+        allyNewRow: ally.row,
       });
       return state;
     }

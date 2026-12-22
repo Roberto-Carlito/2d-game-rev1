@@ -165,12 +165,14 @@ describe('faced-dice-rpg v0.1 — All 17 Playtest #1 Verification Scenarios', ()
 
   it('Scenario 4: Watermelon Intercept blocks single-target Rivet Slam (Lili takes 0, Mumei absorbs) and ignores AoE Haymaker', () => {
     let state = createInitialGameState(createSeededRng(2), { skipInitialShuffle: true });
+    // Move Lili into Vanguard so AoE Haymaker hits both Mumei and Lili
+    state = applyPlayerIntent(state, { type: 'MOVE_ROW', unitId: 'unit.lili' });
     const mumei = getUnit(state, 'unit.mumei')!;
     mumei.hand = [
       { uid: 'guard::0', defId: 'card.rind_guard' },
       { uid: 'int::0', defId: 'card.watermelon_intercept' },
     ];
-    // Turn 1 is AoE Haymaker (10 AoE). Arm intercept on Lili -> Haymaker must NOT trigger intercept!
+    // Turn 1 is AoE Haymaker (12 Front AoE). Arm intercept on Lili -> Haymaker must NOT trigger intercept!
     state = applyPlayerIntent(state, {
       type: 'PLAY_CARD',
       actorId: 'unit.mumei',
@@ -184,9 +186,11 @@ describe('faced-dice-rpg v0.1 — All 17 Playtest #1 Verification Scenarios', ()
     });
     state = readyAllParty(state);
     expect(state.recentEvents.some((e) => e.type === 'REACTION_TRIGGERED')).toBe(false);
-    expect(getUnit(state, 'unit.lili')!.hp).toBe(22); // 32 - 10 AoE
+    expect(getUnit(state, 'unit.lili')!.hp).toBe(20); // 32 - 12 Front AoE
 
-    // Turn 2 is Rivet Slam (12 single-target on lowest HP = Lili at 22 HP)
+    // Force Rivet Slam (14 ST + 2 Stoke Furnace = 16) on Turn 2 targeting lowest-HP Front = Lili (20 HP)
+    const foremanT2 = getUnit(state, 'enemy.foreman')!;
+    foremanT2.actionIntentId = 'intent.rivet_slam';
     const mumeiT2 = getUnit(state, 'unit.mumei')!;
     mumeiT2.hand = [
       { uid: 'guard::1', defId: 'card.rind_guard' },
@@ -203,11 +207,11 @@ describe('faced-dice-rpg v0.1 — All 17 Playtest #1 Verification Scenarios', ()
       cardUid: 'int::1',
       targetId: 'unit.lili',
     });
-    const mumeiHpBefore = getUnit(state, 'unit.mumei')!.hp; // 34 (40 - (10 - 6))
+    const mumeiHpBefore = getUnit(state, 'unit.mumei')!.hp; // 34 (40 - (12 - 6))
     state = readyAllParty(state);
     expect(state.recentEvents.some((e) => e.type === 'REACTION_TRIGGERED')).toBe(true);
-    expect(getUnit(state, 'unit.lili')!.hp).toBe(22); // Took 0!
-    expect(getUnit(state, 'unit.mumei')!.hp).toBe(mumeiHpBefore - 6); // 12 - 6 BLK = 6 HP loss on Mumei
+    expect(getUnit(state, 'unit.lili')!.hp).toBe(20); // Took 0!
+    expect(getUnit(state, 'unit.mumei')!.hp).toBe(mumeiHpBefore - 10); // (14 + 2 stoked) - 6 BLK = 10 HP loss on Mumei
   });
 
   it('Scenario 5: Melon Bonk clears Flaw or Drowsy; uncleaned Flaw auto-fires at End Turn for 3 DMG and exhausts', () => {
@@ -230,37 +234,34 @@ describe('faced-dice-rpg v0.1 — All 17 Playtest #1 Verification Scenarios', ()
     expect(getUnit(state, 'unit.lili')!.statuses['status.drowsy']).toBeUndefined();
     expect(getUnit(state, 'unit.lili')!.hp).toBe(31);
 
-    // Uncleaned flaw on Mumei auto-fires at End Turn for 3 DMG and exhausts (plus 10 Haymaker = 13 total loss)
+    // Uncleaned flaw on Mumei auto-fires at End Turn for 3 DMG and exhausts (plus 12 Haymaker = 15 total loss)
     state = readyAllParty(state);
     expect(
       state.recentEvents.some((e) => e.type === 'FLAW_AUTO_FIRED' && e.unitId === 'unit.mumei' && e.damage === 3)
     ).toBe(true);
     expect(getUnit(state, 'unit.mumei')!.exhaustPile.map((c) => c.uid)).toContain('flaw::uncleaned');
-    expect(getUnit(state, 'unit.mumei')!.hp).toBe(27);
+    expect(getUnit(state, 'unit.mumei')!.hp).toBe(25);
   });
 
-  it('Scenario 6 & 9: CRUEL SUN retains across turns, rejects Turns 1/2/4/5, allows Turns 3/8, nat1 emits cruel_sun_fail + splash + flaw; Photosynthesis allows 5E', () => {
+  it('Scenario 6 & 9: CRUEL SUN retains across turns, rejects non-Peak (Dawn/Night/Dusk), allows Peak (Turns 2 & 5), nat1 emits cruel_sun_fail + splash + flaw; Photosynthesis allows 5E', () => {
     let state = createInitialGameState(createSeededRng(4), { skipInitialShuffle: true });
     const mumei = getUnit(state, 'unit.mumei')!;
     mumei.hand = [{ uid: 'sun::0', defId: 'card.cruel_sun' }];
 
-    // Turn 1 reject
+    // Turn 1 (Dawn) rejects CRUEL SUN
+    expect(state.skyCycle.currentPhase).toBe('dawn');
     expect(applyPlayerIntent(state, { type: 'PLAY_CARD', actorId: 'unit.mumei', cardUid: 'sun::0' })).toBe(state);
 
-    // Advance to Turn 2: Cruel Sun retained in hand!
+    // Advance to Turn 2 (Peak!): Cruel Sun retained in hand and now castable!
     state = readyAllParty(state);
     expect(state.turn).toBe(2);
+    expect(state.skyCycle.currentPhase).toBe('peak');
     expect(getUnit(state, 'unit.mumei')!.hand.some((c) => c.uid === 'sun::0')).toBe(true);
-    expect(applyPlayerIntent(state, { type: 'PLAY_CARD', actorId: 'unit.mumei', cardUid: 'sun::0' })).toBe(state);
-
-    // Advance to Turn 3 (High Noon!) + resolve Lili natural unlock so combat continues cleanly
-    state = readyAllParty(state);
-    expect(state.turn).toBe(3);
 
     // Test Photosynthesis mid-turn 5E cap exception (start at 4E via bonus -> play 1E Photosynthesis -> 5E!)
-    const mumeiT3 = getUnit(state, 'unit.mumei')!;
-    mumeiT3.energy = 4;
-    mumeiT3.hand.push({ uid: 'photo::0', defId: 'card.photosynthesis' });
+    const mumeiT2 = getUnit(state, 'unit.mumei')!;
+    mumeiT2.energy = 4;
+    mumeiT2.hand.push({ uid: 'photo::0', defId: 'card.photosynthesis' });
     state = applyPlayerIntent(state, {
       type: 'PLAY_CARD',
       actorId: 'unit.mumei',
@@ -268,7 +269,7 @@ describe('faced-dice-rpg v0.1 — All 17 Playtest #1 Verification Scenarios', ()
     });
     expect(getUnit(state, 'unit.mumei')!.energy).toBe(5);
 
-    // Play CRUEL SUN on Turn 3 with nat1 (roll 1) -> cruel_sun_fail, 8 splash to ally, inject Weak in the Knees to hand
+    // Play CRUEL SUN on Turn 2 (Peak) with nat1 (roll 1) -> cruel_sun_fail, 8 splash to ally, inject Weak in the Knees to hand
     const totalPartyHpBefore = state.units
       .filter((u) => u.faction === 'party')
       .reduce((acc, u) => acc + u.hp, 0);
@@ -289,21 +290,24 @@ describe('faced-dice-rpg v0.1 — All 17 Playtest #1 Verification Scenarios', ()
       getUnit(state, 'unit.mumei')!.hand.some((c) => c.defId === 'card.weak_in_the_knees')
     ).toBe(true);
 
-    // Also verify Turn 4 & 5 reject, Turn 8 allows
+    // Verify Turn 3 (Night) & Turn 4 (Night) reject, Turn 5 (Peak) allows
     const sun2 = { uid: 'sun::2', defId: 'card.cruel_sun' };
     getUnit(state, 'unit.mumei')!.hand.push(sun2);
-    state.turn = 4;
+    state = readyAllParty(state); // Turn 3: Night
+    expect(state.skyCycle.currentPhase).toBe('night');
     expect(applyPlayerIntent(state, { type: 'PLAY_CARD', actorId: 'unit.mumei', cardUid: 'sun::2' })).toBe(state);
-    state.turn = 5;
+    state = readyAllParty(state); // Turn 4: Night
+    expect(state.skyCycle.currentPhase).toBe('night');
     expect(applyPlayerIntent(state, { type: 'PLAY_CARD', actorId: 'unit.mumei', cardUid: 'sun::2' })).toBe(state);
-    state.turn = 8;
+    state = readyAllParty(state); // Turn 5: Peak!
+    expect(state.skyCycle.currentPhase).toBe('peak');
     getUnit(state, 'unit.mumei')!.energy = 3;
-    const turn8Next = applyPlayerIntent(
+    const turn5Next = applyPlayerIntent(
       state,
       { type: 'PLAY_CARD', actorId: 'unit.mumei', cardUid: 'sun::2' },
       fixedRollRng([10])
     );
-    expect(turn8Next).not.toBe(state);
+    expect(turn5Next).not.toBe(state);
   });
 
   it('Scenario 7: Hybrid card targeting enemy applies damage to enemy and Block to actor (never enemy)', () => {
@@ -349,21 +353,22 @@ describe('faced-dice-rpg v0.1 — All 17 Playtest #1 Verification Scenarios', ()
     expect(topTwo[0].uid).not.toBe(topTwo[1].uid);
   });
 
-  it('Scenario 10: Syndicate Shake-Down steals 6 Block from Foreman Brace the Rig (10 -> 4) BEFORE damage; leftover Block resets start of Turn 4 Enemy Turn', () => {
+  it('Scenario 10: Syndicate Shake-Down steals up to 6 Block from Foreman Brace the Rig (+6 BLK) BEFORE damage; leftover Block resets start of next Enemy Turn', () => {
     let state = createInitialGameState(createSeededRng(10), { skipInitialShuffle: true });
-    // Advance Turn 1 -> Turn 2 -> Turn 3 -> End Turn 3 (Foreman runs Brace the Rig: +10 BLK!) -> Turn 4 Player Phase
-    state = readyAllParty(state); // End T1 (Haymaker) -> T2
-    state = readyAllParty(state); // End T2 (Rivet Slam) -> T3
-    state = readyAllParty(state); // End T3 (Brace the Rig: 10 BLK) -> T4
+    // Trigger Foreman conditional Bonus Action Brace the Rig (+6 BLK) by dropping him <75% HP (100/140)
+    const foreman = getUnit(state, 'enemy.foreman')!;
+    foreman.hp = 100;
+    foreman.bonusIntentId = 'intent.brace_rig';
+    state = readyAllParty(state); // End T1 -> Foreman executes Brace the Rig (+6 BLK) -> T2
 
-    expect(state.turn).toBe(4);
-    expect(getUnit(state, 'enemy.foreman')!.block).toBe(10);
+    expect(state.turn).toBe(2);
+    expect(getUnit(state, 'enemy.foreman')!.block).toBe(6);
 
     const gm = getUnit(state, 'unit.gm')!;
     gm.hand = [{ uid: 'shake::0', defId: 'card.syndicate_shakedown' }];
     gm.energy = 3;
 
-    // Roll nat1 (3 DMG): steals 6 BLK FIRST (Foreman 10 -> 4 BLK, GM 0 -> 6 BLK), THEN 3 DMG hits Foreman's 4 BLK -> 1 BLK leftover!
+    // Roll nat1 (3 DMG): steals 6 BLK FIRST (Foreman 6 -> 0 BLK, GM 0 -> 6 BLK), THEN 3 DMG hits Foreman HP (100 -> 97)
     state = applyPlayerIntent(
       state,
       {
@@ -375,10 +380,11 @@ describe('faced-dice-rpg v0.1 — All 17 Playtest #1 Verification Scenarios', ()
       fixedRollRng([1])
     );
     expect(getUnit(state, 'unit.gm')!.block).toBe(6);
-    expect(getUnit(state, 'enemy.foreman')!.block).toBe(1);
-    expect(getUnit(state, 'enemy.foreman')!.hp).toBe(140);
+    expect(getUnit(state, 'enemy.foreman')!.block).toBe(0);
+    expect(getUnit(state, 'enemy.foreman')!.hp).toBe(97);
 
-    // End Turn 4 -> Foreman resets leftover 1 BLK to 0 at start of his Turn 4 Enemy Turn
+    // Verify leftover Block resets at start of next Enemy Turn (and Brace the Rig cannot fire 2x consecutively)
+    getUnit(state, 'enemy.foreman')!.block = 3;
     state = readyAllParty(state);
     expect(getUnit(state, 'enemy.foreman')!.block).toBe(0);
   });
@@ -545,16 +551,18 @@ describe('faced-dice-rpg v0.1 — All 17 Playtest #1 Verification Scenarios', ()
   });
 
   it('Scenario 15: MANIC PANIC queues pendingTerrified (teammates only) & +6 post-reset Adrenaline Block; detonate_tags preserves tags; <=40% tie opens modal; 0 HP ally drop triggers manic_panic', () => {
-    // 1) Simultaneous <=40% tie on Haymaker opens choice modal
+    // 1) Simultaneous <=40% tie on Haymaker (both Mumei and Lili in Vanguard) opens choice modal
     let tieState = createInitialGameState(createSeededRng(16), { skipInitialShuffle: true });
-    getUnit(tieState, 'unit.mumei')!.hp = 20; // 20 - 10 = 10 <= 16 (40%)
-    getUnit(tieState, 'unit.lili')!.hp = 20; // 20 - 10 = 10 <= 12 (40%)
+    tieState = applyPlayerIntent(tieState, { type: 'MOVE_ROW', unitId: 'unit.lili' });
+    getUnit(tieState, 'unit.mumei')!.hp = 20; // 20 - 12 = 8 <= 16 (40%)
+    getUnit(tieState, 'unit.lili')!.hp = 20; // 20 - 12 = 8 <= 12 (40%)
     tieState = readyAllParty(tieState);
     expect(tieState.pendingSignatureChoice).toEqual({ unitId: 'unit.lili', reason: 'tie' });
 
-    // 2) 0 HP ally drop triggers manic_panic immediately
+    // 2) 0 HP ally drop triggers manic_panic immediately (move GM to Vanguard so Haymaker hits him)
     let koAllyState = createInitialGameState(createSeededRng(17), { skipInitialShuffle: true });
-    getUnit(koAllyState, 'unit.gm')!.hp = 8; // 8 - 10 = 0 HP!
+    koAllyState = applyPlayerIntent(koAllyState, { type: 'MOVE_ROW', unitId: 'unit.gm' });
+    getUnit(koAllyState, 'unit.gm')!.hp = 8; // 8 - 18 (Wide Open) = 0 HP!
     koAllyState = readyAllParty(koAllyState);
     expect(getUnit(koAllyState, 'unit.lili')!.pinnedSignature!.unlockedMode).toBe('manic_panic');
 
@@ -581,7 +589,7 @@ describe('faced-dice-rpg v0.1 — All 17 Playtest #1 Verification Scenarios', ()
     expect(getUnit(koAllyState, 'unit.lili')!.statuses['status.drowsy']).toBeUndefined();
   });
 
-  it('Scenario 16: OVERDRIVE FINALE requires 3E, forces 0E + +10 Retained Block next turn, blocks SHAKE_AWAKE/cleanse during Comatose, rolls wake check (7-20 wakes, 1-6 -> drowsy), 0E SHAKE_AWAKE refunds +1E', () => {
+  it('Scenario 16: OVERDRIVE FINALE requires 3E, forces 0E + +10 Retained Block, blocks SHAKE_AWAKE/cleanse during Comatose, Turn 1 EoR 11+ wakes clean, Turn 2 EoR auto-wakes clean; 0E SHAKE_AWAKE refunds +1E on standard Drowsy', () => {
     let state = createInitialGameState(createSeededRng(18), {
       skipInitialShuffle: true,
       persistedUltimateCastCount: 2,
@@ -603,7 +611,7 @@ describe('faced-dice-rpg v0.1 — All 17 Playtest #1 Verification Scenarios', ()
     );
     expect(getUnit(state, 'unit.lili')!.statuses['status.comatose']).toBe(1);
 
-    // End Turn 1 -> Turn 2 (Skipped Comatose Turn: 0E forced, +10 Retained Block + +6 Adrenaline Block = 16 Block)
+    // End Turn 1 -> Turn 2 (Comatose Turn 1: 0E forced, +10 Retained Block + +6 Adrenaline Block = 16 Block)
     state = readyAllParty(state);
     const liliT2 = getUnit(state, 'unit.lili')!;
     expect(liliT2.energy).toBe(0);
@@ -626,21 +634,29 @@ describe('faced-dice-rpg v0.1 — All 17 Playtest #1 Verification Scenarios', ()
     });
     expect(getUnit(state, 'unit.lili')!.statuses['status.comatose']).toBe(1); // Undispellable!
 
-    // End Turn 2 -> Turn 3 Wake Check!
-    // Verify 7-20 (roll 12) wakes cleanly with full 3E:
+    // End Turn 2 (Comatose Turn 1 EoR Wake Check):
+    // Roll 11+ (12) wakes cleanly with full 3E and NO Drowsy:
     const cleanWakeState = readyAllParty(state, () => (12 - 0.5) / 20);
     expect(getUnit(cleanWakeState, 'unit.lili')!.statuses['status.comatose']).toBeUndefined();
     expect(getUnit(cleanWakeState, 'unit.lili')!.statuses['status.drowsy']).toBeUndefined();
     expect(getUnit(cleanWakeState, 'unit.lili')!.energy).toBe(3);
 
-    // Verify 1-6 (roll 4) clears Comatose and converts to standard Drowsy (2E):
+    // Roll 1-10 (4) stays Comatose for Turn 2 (0E, +10 BLK), then Turn 2 EoR guaranteed auto-wakes clean (no Drowsy!):
     state = readyAllParty(state, () => (4 - 0.5) / 20);
     const liliT3 = getUnit(state, 'unit.lili')!;
-    expect(liliT3.statuses['status.comatose']).toBeUndefined();
-    expect(liliT3.statuses['status.drowsy']).toBe(1);
-    expect(liliT3.energy).toBe(2);
+    expect(liliT3.statuses['status.comatose']).toBe(1);
+    expect(liliT3.energy).toBe(0);
+    expect(liliT3.block).toBe(10);
 
-    // Now 0E SHAKE_AWAKE from Mumei clears standard Drowsy and refunds +1E (2 -> 3E)!
+    state = readyAllParty(state, () => (1 - 0.5) / 20); // Even a nat1 cannot prevent Turn 2 EoR auto-wake!
+    const liliT4 = getUnit(state, 'unit.lili')!;
+    expect(liliT4.statuses['status.comatose']).toBeUndefined();
+    expect(liliT4.statuses['status.drowsy']).toBeUndefined();
+    expect(liliT4.energy).toBe(3);
+
+    // Verify 0E SHAKE_AWAKE clears standard Drowsy and refunds +1E (2 -> 3E)
+    liliT4.statuses['status.drowsy'] = 1;
+    liliT4.energy = 2;
     state = applyPlayerIntent(state, {
       type: 'SHAKE_AWAKE',
       actorId: 'unit.mumei',

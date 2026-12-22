@@ -25,6 +25,11 @@ export type RecipientScope =
   | 'all_allies'
   | 'other_allies';
 
+export type RowPosition = 'vanguard' | 'rearguard';
+export type EnemyRowTarget = 'vanguard_only' | 'rearguard_priority' | 'lowest_hp' | 'all_rows';
+export type SkyPhase = 'dawn' | 'peak' | 'dusk' | 'night';
+export type SkyClue = 'brightening' | 'dimming' | 'anomalous';
+
 export type CardOp =
   | {
       op: 'damage';
@@ -108,6 +113,15 @@ export type CardOp =
     }
   | {
       op: 'enter_comatose_overdrive';
+    }
+  | {
+      op: 'buff_next_attack';
+      amount: number;
+    }
+  | {
+      op: 'pull_to_row';
+      row: RowPosition;
+      scope?: 'target';
     };
 
 export interface CardResolutionDef {
@@ -130,6 +144,7 @@ export interface CardDef {
   retain?: boolean;
   suppressesDrowsy?: boolean;
   highNoonOnly?: { mod: number; rem: number };
+  skyPhaseOnly?: SkyPhase;
   summary: string;
   tierSummaries?: Record<D20Tier, string>;
   resolution: CardResolutionDef;
@@ -161,6 +176,8 @@ export interface EnemyIntentDef {
   id: string;
   name: string;
   kind: 'aoe' | 'attack' | 'buff';
+  slot?: 'action' | 'bonus';
+  rowTarget?: EnemyRowTarget;
   telegraph: {
     target: 'all_party' | 'lowest_hp_party' | 'random_party' | 'self';
     label: string;
@@ -170,12 +187,36 @@ export interface EnemyIntentDef {
   ops: CardOp[];
 }
 
+export interface EnemyReactionDef {
+  id: string;
+  name: string;
+  trigger: 'direct_attack_hits';
+  hitThreshold: number;
+  label: string;
+  ops: CardOp[];
+}
+
+export interface SkyCycleHistoryEntry {
+  turn: number;
+  phase: SkyPhase;
+}
+
+export interface SkyCycleState {
+  dungeonId: string;
+  track: SkyPhase[];
+  currentPhase: SkyPhase;
+  nextClue: SkyClue;
+  history: SkyCycleHistoryEntry[];
+}
+
 export interface UnitState {
   id: UnitId;
   name: string;
   subtitle: string;
   faction: Faction;
   isBoss?: boolean;
+  isSummon?: boolean;
+  row?: RowPosition;
   hp: number;
   maxHp: number;
   block: number;
@@ -191,18 +232,32 @@ export interface UnitState {
   armedReactions: ArmedReaction[];
   intents?: EnemyIntentDef[];
   intentIndex?: number;
+  bonusIntents?: EnemyIntentDef[];
+  actionIntentId?: string;
+  bonusIntentId?: string;
+  reactionDef?: EnemyReactionDef;
+  reactionArmed?: boolean;
+  directHitsTakenThisPlayerPhase?: number;
+  damageTakenLastPlayerPhase?: number;
+  lastActionIntentId?: string;
+  lastActionInterrupted?: boolean;
+  lastBonusIntentId?: string;
+  nextAttackDamageBonus?: number;
   // Schema-driven passive flags
   nodOffOnZeroAttacks?: boolean;
   onUnblockedHostileHpLossFlawId?: CardId;
+  wideOpenWhenUnshieldedInFront?: boolean;
   // Per-turn & cross-turn combat tracking
   attackPlayedThisTurn?: boolean;
   suppressDrowsyThisTurn?: boolean;
   wideOpenTriggeredThisTurn?: boolean;
+  rowActionUsedThisTurn?: boolean;
+  snoreUsedThisTurn?: boolean;
   nextTurnBonusEnergy?: number;
   nextTurnZeroEnergy?: boolean;
   pendingAdrenalineBlock?: number;
   pendingTerrified?: boolean;
-  comatoseStage?: 'skip_turn' | 'wake_check_pending';
+  comatoseStage?: 'skip_turn' | 'wake_check_pending' | 'turn_1' | 'turn_2';
   pinnedSignature?: PinnedSignatureState;
 }
 
@@ -228,6 +283,15 @@ export type SimEvent =
       amount: number;
     }
   | {
+      type: 'ENEMY_REACTION_TRIGGERED';
+      enemyId: UnitId;
+      reactionId: string;
+      reactionName: string;
+      targetId: UnitId;
+      damage: number;
+      blockGained: number;
+    }
+  | {
       type: 'FLAW_AUTO_FIRED';
       unitId: UnitId;
       cardId: CardId;
@@ -239,6 +303,7 @@ export type SimEvent =
       enemyId: UnitId;
       intentId: string;
       intentName: string;
+      slot?: 'action' | 'bonus';
       targetIds: UnitId[];
       effectiveDamage?: number;
       blockGained?: number;
@@ -253,6 +318,8 @@ export type SimEvent =
   | {
       type: 'TURN_STARTED';
       turn: number;
+      skyPhase?: SkyPhase;
+      skyClue?: SkyClue;
     }
   | {
       type: 'SIGNATURE_CHOICE_REQUIRED';
@@ -272,11 +339,38 @@ export type SimEvent =
       energyRefunded: number;
     }
   | {
+      type: 'SNORE_CAST';
+      actorId: UnitId;
+      enemyDamage: number;
+      allyDamage: number;
+    }
+  | {
+      type: 'ROW_MOVED';
+      unitId: UnitId;
+      fromRow: RowPosition;
+      toRow: RowPosition;
+    }
+  | {
+      type: 'ROW_SWAPPED';
+      actorId: UnitId;
+      allyId: UnitId;
+      actorNewRow: RowPosition;
+      allyNewRow: RowPosition;
+    }
+  | {
+      type: 'UNIT_PULLED_TO_ROW';
+      enemyId: UnitId;
+      targetId: UnitId;
+      fromRow: RowPosition;
+      toRow: RowPosition;
+    }
+  | {
       type: 'COMATOSE_WAKE_CHECK';
       unitId: UnitId;
       roll: number;
       tier: D20Tier;
       wokeCleanly: boolean;
+      autoWoke?: boolean;
     };
 
 export interface PendingSignatureChoice {
@@ -288,6 +382,7 @@ export interface GameState {
   turn: number;
   outcome: CombatOutcome;
   units: UnitState[];
+  skyCycle: SkyCycleState;
   nextCardSeq: number;
   ultimateCastCount: number;
   pendingSignatureChoice?: PendingSignatureChoice;
@@ -310,6 +405,19 @@ export type PlayerIntent =
       type: 'SHAKE_AWAKE';
       actorId: UnitId;
       targetId: UnitId;
+    }
+  | {
+      type: 'SNORE';
+      actorId: UnitId;
+    }
+  | {
+      type: 'MOVE_ROW';
+      unitId: UnitId;
+    }
+  | {
+      type: 'SWAP_ROW';
+      unitId: UnitId;
+      allyId: UnitId;
     }
   | {
       type: 'RESOLVE_SIGNATURE_MODE';

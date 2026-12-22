@@ -161,7 +161,8 @@ export const STATUS_META: Record<StatusId, StatusMetaDef> = {
     isDebuff: true,
     comboTag: false,
     blocksActionsAndCleanses: true,
-    description: 'Undispellable conk-out: skips next turn (0E, +10 Block), then rolls D20 (7+ wakes, 1-6 -> Drowsy).',
+    description:
+      'Undispellable conk-out: 0E, +10 Block, skips normal cards (may 0E SNORE 1/turn). Turn 1 EoR: D20 11+ wakes clean. Turn 2 EoR: guaranteed auto-wake.',
   },
   'status.shades_guard': {
     id: 'status.shades_guard',

@@ -1,4 +1,11 @@
-import { CardId, CardInstance, EnemyIntentDef, UnitId, UnitState } from '../shared/contracts';
+import {
+  CardId,
+  CardInstance,
+  EnemyIntentDef,
+  EnemyReactionDef,
+  UnitId,
+  UnitState,
+} from '../shared/contracts';
 
 export function buildStarterDeck(unitId: UnitId, entries: Array<[CardId, number]>): CardInstance[] {
   const deck: CardInstance[] = [];
@@ -19,36 +26,83 @@ export const FOREMAN_INTENTS: EnemyIntentDef[] = [
     id: 'intent.haymaker',
     name: "Foreman's Haymaker",
     kind: 'aoe',
+    slot: 'action',
+    rowTarget: 'vanguard_only',
     telegraph: {
       target: 'all_party',
-      label: 'Haymaker 10 AoE [INT: MRK+SCR]',
-      baseAmount: 10,
+      label: 'Haymaker 12 Front AoE [INT: MRK+SCR]',
+      baseAmount: 12,
     },
     interruptIf: ['status.marked', 'status.scorched'],
-    ops: [{ op: 'damage_all', amount: 10, isAttack: true, applyMarkedBonus: false }],
+    ops: [{ op: 'damage_all', amount: 12, isAttack: true, applyMarkedBonus: false }],
   },
   {
     id: 'intent.rivet_slam',
     name: 'Rivet Slam',
     kind: 'attack',
+    slot: 'action',
+    rowTarget: 'lowest_hp',
     telegraph: {
       target: 'lowest_hp_party',
-      label: 'Rivet Slam 12 [LOWEST HP]',
-      baseAmount: 12,
+      label: 'Rivet Slam 14 ST [EXPOSED / LOW HP]',
+      baseAmount: 14,
     },
-    ops: [{ op: 'damage', amount: 12, scope: 'target', isAttack: true, applyMarkedBonus: false }],
+    ops: [{ op: 'damage', amount: 14, scope: 'target', isAttack: true, applyMarkedBonus: false }],
   },
+  {
+    id: 'intent.hook_pull',
+    name: 'Hook Pull',
+    kind: 'attack',
+    slot: 'action',
+    rowTarget: 'rearguard_priority',
+    telegraph: {
+      target: 'lowest_hp_party',
+      label: 'Hook Pull 8 [REAR -> PULL FRONT]',
+      baseAmount: 8,
+    },
+    ops: [
+      { op: 'damage', amount: 8, scope: 'target', isAttack: true, applyMarkedBonus: false },
+      { op: 'pull_to_row', row: 'vanguard', scope: 'target' },
+    ],
+  },
+];
+
+export const FOREMAN_BONUS_INTENTS: EnemyIntentDef[] = [
   {
     id: 'intent.brace_rig',
     name: 'Brace the Rig',
     kind: 'buff',
+    slot: 'bonus',
     telegraph: {
       target: 'self',
-      label: 'Brace the Rig 10 BLK',
+      label: 'Brace the Rig +6 BLK',
     },
-    ops: [{ op: 'block', amount: 10, scope: 'self' }],
+    ops: [{ op: 'block', amount: 6, scope: 'self' }],
+  },
+  {
+    id: 'intent.stoke_furnace',
+    name: 'Stoke Furnace',
+    kind: 'buff',
+    slot: 'bonus',
+    telegraph: {
+      target: 'self',
+      label: 'Stoke Furnace (+2 Next ATK)',
+    },
+    ops: [{ op: 'buff_next_attack', amount: 2 }],
   },
 ];
+
+export const FOREMAN_REACTION: EnemyReactionDef = {
+  id: 'reaction.quarry_counter',
+  name: 'Quarry Counter',
+  trigger: 'direct_attack_hits',
+  hitThreshold: 3,
+  label: 'Quarry Counter: 3rd hit -> 4 DMG + 4 BLK',
+  ops: [
+    { op: 'damage', amount: 4, scope: 'target', isAttack: false, applyMarkedBonus: false },
+    { op: 'block', amount: 4, scope: 'self' },
+  ],
+};
 
 export function createCoreTrioAndForeman(): UnitState[] {
   const mumei: UnitState = {
@@ -56,6 +110,7 @@ export function createCoreTrioAndForeman(): UnitState[] {
     name: 'Mumei',
     subtitle: 'The Watermelon Knight',
     faction: 'party',
+    row: 'vanguard',
     hp: 40,
     maxHp: 40,
     block: 0,
@@ -78,6 +133,8 @@ export function createCoreTrioAndForeman(): UnitState[] {
     statuses: {},
     ready: false,
     armedReactions: [],
+    rowActionUsedThisTurn: false,
+    snoreUsedThisTurn: false,
   };
 
   const gm: UnitState = {
@@ -85,6 +142,7 @@ export function createCoreTrioAndForeman(): UnitState[] {
     name: 'GM',
     subtitle: 'The Velvet Baron',
     faction: 'party',
+    row: 'rearguard',
     hp: 36,
     maxHp: 36,
     block: 0,
@@ -105,6 +163,9 @@ export function createCoreTrioAndForeman(): UnitState[] {
     ready: false,
     armedReactions: [],
     onUnblockedHostileHpLossFlawId: 'card.wide_open',
+    wideOpenWhenUnshieldedInFront: true,
+    rowActionUsedThisTurn: false,
+    snoreUsedThisTurn: false,
     pinnedSignature: {
       kind: 'single',
       cardId: 'card.nig_you_gon_get_jump',
@@ -119,6 +180,7 @@ export function createCoreTrioAndForeman(): UnitState[] {
     name: 'Lili',
     subtitle: 'The Narcoleptic Minstrel',
     faction: 'party',
+    row: 'rearguard',
     hp: 32,
     maxHp: 32,
     block: 0,
@@ -139,6 +201,8 @@ export function createCoreTrioAndForeman(): UnitState[] {
     ready: false,
     armedReactions: [],
     nodOffOnZeroAttacks: true,
+    rowActionUsedThisTurn: false,
+    snoreUsedThisTurn: false,
     pinnedSignature: {
       kind: 'lili_alternating',
       cooldown: 2,
@@ -150,7 +214,7 @@ export function createCoreTrioAndForeman(): UnitState[] {
   const foreman: UnitState = {
     id: 'enemy.foreman',
     name: 'The Foreman',
-    subtitle: 'Quarry Rig Boss [140 HP PROVISIONAL]',
+    subtitle: 'Quarry Rig Boss [140 HP]',
     faction: 'hostile',
     isBoss: true,
     hp: 140,
@@ -168,6 +232,14 @@ export function createCoreTrioAndForeman(): UnitState[] {
     armedReactions: [],
     intents: FOREMAN_INTENTS,
     intentIndex: 0,
+    bonusIntents: FOREMAN_BONUS_INTENTS,
+    actionIntentId: 'intent.haymaker',
+    bonusIntentId: 'intent.stoke_furnace',
+    reactionDef: FOREMAN_REACTION,
+    reactionArmed: true,
+    directHitsTakenThisPlayerPhase: 0,
+    damageTakenLastPlayerPhase: 0,
+    nextAttackDamageBonus: 0,
   };
 
   return [mumei, gm, lili, foreman];
