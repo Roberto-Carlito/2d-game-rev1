@@ -1,0 +1,48 @@
+:root {
+  /* Surfaces — worn wood, parchment, dark felt */
+  --bg-desk: #1b1410;
+  --bg-felt: #261d17;
+  --surface-panel: #2b211a;
+  --surface-card: #efe3c8;
+  --surface-card-dim: #d8c7a3;
+
+  /* Semantic Text Pairs (Guaranteed Contrast) */
+  --text-on-dark: #f4ead5;
+  --text-muted-dark: #b8a68e;
+  --text-on-card: #140e0b;
+  --text-muted-card: #5a4a3d;
+
+  /* Ink & Game Accents */
+  --ink: #140e0b;
+  --accent-sun: #f0a500;
+  --accent-stamp: #d93829;
+  --accent-block: #3a6b8c;
+  --accent-flaw: #8f2438;
+  --accent-heal: #4f7a38;
+
+  /* Typography (Google Fonts: Oswald 600/700, Space Grotesk 400/600/700, IBM Plex Mono 500/700) */
+  --font-display: "Oswald", "Arial Narrow", sans-serif;
+  --font-body: "Space Grotesk", "Trebuchet MS", sans-serif;
+  --font-mono: "IBM Plex Mono", "Courier New", monospace;
+
+  /* Comic Borders & Hard Offset Shadows */
+  --border-ink: 3px solid var(--ink);
+  --border-thin: 2px solid var(--ink);
+  --shadow-hard: 4px 4px 0 var(--ink);
+  --shadow-hard-lg: 7px 7px 0 var(--ink);
+  --radius-card: 4px;
+
+  /* Snappy Easing */
+  --ease-snap: cubic-bezier(0.22, 1.35, 0.36, 1);
+  --ease-slam: cubic-bezier(0.7, 0, 0.84, 0);
+
+  /* Locked Z-Index Stack */
+  --z-environment: 0;
+  --z-entities: 10;
+  --z-hud: 20;
+  --z-hand: 30;
+  --z-targeting: 40;
+  --z-dice: 50;
+  --z-cutscene: 60;
+  --z-modal: 70;
+}

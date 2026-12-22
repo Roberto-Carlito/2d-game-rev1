@@ -1,0 +1,174 @@
+import { CardId, CardInstance, EnemyIntentDef, UnitId, UnitState } from '../shared/contracts';
+
+export function buildStarterDeck(unitId: UnitId, entries: Array<[CardId, number]>): CardInstance[] {
+  const deck: CardInstance[] = [];
+  let idx = 0;
+  for (const [defId, qty] of entries) {
+    for (let i = 0; i < qty; i++) {
+      deck.push({
+        uid: `${unitId}::${defId}::${idx++}`,
+        defId,
+      });
+    }
+  }
+  return deck;
+}
+
+export const FOREMAN_INTENTS: EnemyIntentDef[] = [
+  {
+    id: 'intent.haymaker',
+    name: "Foreman's Haymaker",
+    kind: 'aoe',
+    telegraph: {
+      target: 'all_party',
+      label: 'Haymaker 10 AoE [INT: MRK+SCR]',
+      baseAmount: 10,
+    },
+    interruptIf: ['status.marked', 'status.scorched'],
+    ops: [{ op: 'damage_all', amount: 10, isAttack: true, applyMarkedBonus: false }],
+  },
+  {
+    id: 'intent.rivet_slam',
+    name: 'Rivet Slam',
+    kind: 'attack',
+    telegraph: {
+      target: 'lowest_hp_party',
+      label: 'Rivet Slam 12 [LOWEST HP]',
+      baseAmount: 12,
+    },
+    ops: [{ op: 'damage', amount: 12, scope: 'target', isAttack: true, applyMarkedBonus: false }],
+  },
+  {
+    id: 'intent.brace_rig',
+    name: 'Brace the Rig',
+    kind: 'buff',
+    telegraph: {
+      target: 'self',
+      label: 'Brace the Rig 10 BLK',
+    },
+    ops: [{ op: 'block', amount: 10, scope: 'self' }],
+  },
+];
+
+export function createCoreTrioAndForeman(): UnitState[] {
+  const mumei: UnitState = {
+    id: 'unit.mumei',
+    name: 'Mumei',
+    subtitle: 'The Watermelon Knight',
+    faction: 'party',
+    hp: 40,
+    maxHp: 40,
+    block: 0,
+    energy: 3,
+    maxEnergy: 3,
+    handSize: 5,
+    hand: [],
+    drawPile: buildStarterDeck('unit.mumei', [
+      ['card.melon_bash', 2],
+      ['card.solar_cleave', 1],
+      ['card.rind_guard', 2],
+      ['card.melon_bonk', 1],
+      ['card.watermelon_intercept', 1],
+      ['card.cruel_sun', 1],
+      ['card.photosynthesis', 1],
+      ['card.survey_stride', 1],
+    ]),
+    discardPile: [],
+    exhaustPile: [],
+    statuses: {},
+    ready: false,
+    armedReactions: [],
+  };
+
+  const gm: UnitState = {
+    id: 'unit.gm',
+    name: 'GM',
+    subtitle: 'The Velvet Baron',
+    faction: 'party',
+    hp: 36,
+    maxHp: 36,
+    block: 0,
+    energy: 3,
+    maxEnergy: 3,
+    handSize: 5,
+    hand: [],
+    drawPile: buildStarterDeck('unit.gm', [
+      ['card.mark_for_acquisition', 3],
+      ['card.pimp_slap', 2],
+      ['card.management_fee', 2],
+      ['card.syndicate_shakedown', 1],
+      ['card.designer_shades', 2],
+    ]),
+    discardPile: [],
+    exhaustPile: [],
+    statuses: {},
+    ready: false,
+    armedReactions: [],
+    onUnblockedHostileHpLossFlawId: 'card.wide_open',
+    pinnedSignature: {
+      kind: 'single',
+      cardId: 'card.nig_you_gon_get_jump',
+      cooldown: 2,
+      initialCooldown: 2,
+      postCastCooldown: 3,
+    },
+  };
+
+  const lili: UnitState = {
+    id: 'unit.lili',
+    name: 'Lili',
+    subtitle: 'The Narcoleptic Minstrel',
+    faction: 'party',
+    hp: 32,
+    maxHp: 32,
+    block: 0,
+    energy: 3,
+    maxEnergy: 3,
+    handSize: 5,
+    hand: [],
+    drawPile: buildStarterDeck('unit.lili', [
+      ['card.dissonant_strum', 3],
+      ['card.lullaby_velvet_rind', 2],
+      ['card.wake_up_chime', 2],
+      ['card.soothing_ballad', 1],
+      ['card.encore_cadence', 2],
+    ]),
+    discardPile: [],
+    exhaustPile: [],
+    statuses: {},
+    ready: false,
+    armedReactions: [],
+    nodOffOnZeroAttacks: true,
+    pinnedSignature: {
+      kind: 'lili_alternating',
+      cooldown: 2,
+      initialCooldown: 2,
+      postCastCooldown: 3,
+    },
+  };
+
+  const foreman: UnitState = {
+    id: 'enemy.foreman',
+    name: 'The Foreman',
+    subtitle: 'Quarry Rig Boss [140 HP PROVISIONAL]',
+    faction: 'hostile',
+    isBoss: true,
+    hp: 140,
+    maxHp: 140,
+    block: 0,
+    energy: 0,
+    maxEnergy: 0,
+    handSize: 0,
+    hand: [],
+    drawPile: [],
+    discardPile: [],
+    exhaustPile: [],
+    statuses: {},
+    ready: false,
+    armedReactions: [],
+    intents: FOREMAN_INTENTS,
+    intentIndex: 0,
+  };
+
+  return [mumei, gm, lili, foreman];
+}
