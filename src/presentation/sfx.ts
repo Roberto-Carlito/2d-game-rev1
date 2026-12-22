@@ -360,6 +360,57 @@ class SoundEngine {
       osc.stop(now + i * 0.035 + 0.23);
     });
   }
+
+  public cutInStinger(): void {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Sharp air slash whoosh
+    this.playNoiseBurst(ctx, now, 0.24, 1900, 0.19, 'bandpass');
+    // Sub impact thump
+    const sub = ctx.createOscillator();
+    const sg = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(140, now);
+    sub.frequency.exponentialRampToValueAtTime(38, now + 0.24);
+    sg.gain.setValueAtTime(0.28, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    sub.connect(sg).connect(ctx.destination);
+    sub.start(now);
+    sub.stop(now + 0.27);
+    // Rising harmonic anime chord
+    [330, 494, 659, 988].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = i % 2 === 0 ? 'triangle' : 'sine';
+      const t = now + 0.06 + i * 0.04;
+      osc.frequency.setValueAtTime(freq * 0.92, t);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.06, t + 0.36);
+      g.gain.setValueAtTime(0.11, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.44);
+    });
+  }
+
+  public healChime(): void {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    [523, 659, 784, 1046].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      const t = now + i * 0.045;
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.08, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.26);
+    });
+  }
 }
 
 export const sfx = new SoundEngine();

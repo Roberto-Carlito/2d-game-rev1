@@ -68,7 +68,15 @@ interface FloatingPopup {
 interface ImpactVfx {
   id: number;
   unitId: UnitId;
-  kind: 'slash' | 'shield' | 'hook';
+  kind: 'slash' | 'shield' | 'hook' | 'heal' | 'hexshield';
+}
+
+interface ChainStreakState {
+  id: number;
+  x0: number;
+  y0: number;
+  len: number;
+  angleDeg: number;
 }
 
 interface CardDragState {
@@ -396,6 +404,7 @@ export const App: React.FC = () => {
   const [cutscene, setCutscene] = useState<CutsceneState | null>(null);
   const [floaters, setFloaters] = useState<FloatingPopup[]>([]);
   const [impactVfx, setImpactVfx] = useState<ImpactVfx[]>([]);
+  const [chainStreak, setChainStreak] = useState<ChainStreakState | null>(null);
   const [dragState, setDragState] = useState<CardDragState | null>(null);
   const [castGhost, setCastGhost] = useState<CastGhostState | null>(null);
   const [turnBanner, setTurnBanner] = useState<TurnBannerState | null>(null);
@@ -418,6 +427,7 @@ export const App: React.FC = () => {
   const diceIntervalRef = useRef<number | null>(null);
   const popupSeqRef = useRef<number>(1);
   const diceSeqRef = useRef<number>(1);
+  const cutsceneSeqRef = useRef<number>(1);
 
   const clearDiceTimers = useCallback(() => {
     if (diceTimerRef.current !== null) {
@@ -607,13 +617,19 @@ export const App: React.FC = () => {
             unitId: nextU.id,
             kind: 'slash',
           });
-          nextAnims[nextU.id] = 'anim-hit-shake';
+          nextAnims[nextU.id] = 'anim-hit-flash';
         } else if (hpDelta > 0) {
+          sfx.healChime();
           newFloaters.push({
             id: popupSeqRef.current++,
             unitId: nextU.id,
             text: `+${hpDelta} HP`,
             tone: 'heal',
+          });
+          newVfx.push({
+            id: popupSeqRef.current++,
+            unitId: nextU.id,
+            kind: 'heal',
           });
         } else if (blkDelta > 0 && next.turn === prev.turn) {
           newFloaters.push({
@@ -625,7 +641,7 @@ export const App: React.FC = () => {
           newVfx.push({
             id: popupSeqRef.current++,
             unitId: nextU.id,
-            kind: 'shield',
+            kind: 'hexshield',
           });
         }
       }
@@ -644,23 +660,45 @@ export const App: React.FC = () => {
             sfx.cardSnap();
           }
           if (ev.cutsceneTag) {
-            sfx.cutsceneSlash();
+            const cSeq = ++cutsceneSeqRef.current;
+            sfx.cutInStinger();
             triggerShake = 'heavy';
             triggerCameraPunch('ult');
             setCutscene(describeCutscene(ev.cutsceneTag));
-            scheduleTimer(() => setCutscene(null), 1250);
+            scheduleTimer(() => {
+              if (cutsceneSeqRef.current === cSeq) {
+                setCutscene(null);
+              }
+            }, 1100);
           }
         } else if (ev.type === 'ROW_MOVED') {
           sfx.rowSlide();
-          nextAnims[ev.unitId] = 'anim-row-shift';
+          nextAnims[ev.unitId] = 'anim-row-dash';
         } else if (ev.type === 'ROW_SWAPPED') {
           sfx.rowSlide();
-          nextAnims[ev.actorId] = 'anim-row-shift';
-          nextAnims[ev.allyId] = 'anim-row-shift';
+          nextAnims[ev.actorId] = 'anim-row-dash';
+          nextAnims[ev.allyId] = 'anim-row-dash';
         } else if (ev.type === 'UNIT_PULLED_TO_ROW') {
           sfx.hookPull();
           triggerShake = 'heavy';
           nextAnims[ev.targetId] = 'anim-hook-yank';
+          const srcEl = document.querySelector(`[data-unit-id="${ev.enemyId}"]`);
+          const dstEl = document.querySelector(`[data-unit-id="${ev.targetId}"]`);
+          if (srcEl && dstEl) {
+            const sRect = srcEl.getBoundingClientRect();
+            const dRect = dstEl.getBoundingClientRect();
+            const x0 = sRect.left + sRect.width * 0.45;
+            const y0 = sRect.top + sRect.height * 0.42;
+            const x1 = dRect.left + dRect.width * 0.5;
+            const y1 = dRect.top + dRect.height * 0.42;
+            const len = Math.hypot(x1 - x0, y1 - y0);
+            const angleDeg = (Math.atan2(y1 - y0, x1 - x0) * 180) / Math.PI;
+            const streakId = popupSeqRef.current++;
+            setChainStreak({ id: streakId, x0, y0, len, angleDeg });
+            scheduleTimer(() => {
+              setChainStreak((cur) => (cur?.id === streakId ? null : cur));
+            }, 380);
+          }
           newFloaters.push({
             id: popupSeqRef.current++,
             unitId: ev.targetId,
@@ -810,6 +848,7 @@ export const App: React.FC = () => {
     setCutscene(null);
     setFloaters([]);
     setImpactVfx([]);
+    setChainStreak(null);
     setCastGhost(null);
     setTurnBanner(null);
     setIsResolvingTurn(false);
@@ -835,6 +874,7 @@ export const App: React.FC = () => {
     setCutscene(null);
     setFloaters([]);
     setImpactVfx([]);
+    setChainStreak(null);
     setCastGhost(null);
     setTurnBanner(null);
     setIsResolvingTurn(false);
@@ -906,7 +946,7 @@ export const App: React.FC = () => {
         const flId = popupSeqRef.current++;
         setImpactVfx((old) => [
           ...old,
-          { id: vfxId, unitId: bonusEvent.enemyId, kind: 'shield' },
+          { id: vfxId, unitId: bonusEvent.enemyId, kind: isBrace ? 'hexshield' : 'shield' },
         ]);
         setFloaters((old) => [
           ...old,
@@ -1650,17 +1690,28 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {/* ANIME CUT-IN BANNER */}
+          {/* HSR-STYLE BIG-CARD ULTIMATE CUT-IN (tap to skip) */}
           {cutscene && (
             <div
-              className={`cutscene-banner ${cutscene.isFail ? 'is-fail' : ''}`}
+              className={`hsr-cutin ${cutscene.isFail ? 'is-fail' : ''}`}
               style={{ ['--cutscene-accent' as string]: cutscene.accent }}
+              role="status"
+              aria-live="assertive"
+              onClick={() => setCutscene(null)}
             >
-              <img src={cutscene.portrait} alt="" className="cutscene-portrait" />
-              <div className="cutscene-text-col">
-                <span className="cutscene-kicker">{cutscene.kicker}</span>
-                <span className="cutscene-headline">{cutscene.headline}</span>
+              <div className="hsr-cutin-dim" aria-hidden="true" />
+              <div className="hsr-cutin-speedlines" aria-hidden="true" />
+              <div className="hsr-cutin-flash" aria-hidden="true" />
+              <div className="hsr-cutin-slash">
+                <div className="hsr-cutin-portrait-wrap">
+                  <img src={cutscene.portrait} alt="" className="hsr-cutin-portrait" />
+                </div>
+                <div className="hsr-cutin-text">
+                  <span className="hsr-cutin-kicker">{cutscene.kicker}</span>
+                  <span className="hsr-cutin-headline">{cutscene.headline}</span>
+                </div>
               </div>
+              <span className="hsr-cutin-skip">TAP TO SKIP</span>
             </div>
           )}
 
@@ -1796,6 +1847,11 @@ export const App: React.FC = () => {
                         {/* HP BAR */}
                         <div className="hp-track">
                           <div
+                            className="hp-ghost"
+                            style={{ width: `${Math.max(0, (unit.hp / unit.maxHp) * 100)}%` }}
+                            aria-hidden="true"
+                          />
+                          <div
                             className={`hp-fill ${
                               unit.hp <= Math.floor(unit.maxHp * 0.4) ? 'is-low' : ''
                             }`}
@@ -1873,6 +1929,11 @@ export const App: React.FC = () => {
 
                 {/* BOSS HP BAR */}
                 <div className="hp-track boss-hp-track">
+                  <div
+                    className="hp-ghost"
+                    style={{ width: `${Math.max(0, (boss.hp / boss.maxHp) * 100)}%` }}
+                    aria-hidden="true"
+                  />
                   <div
                     className="hp-fill boss-hp-fill"
                     style={{ width: `${Math.max(0, (boss.hp / boss.maxHp) * 100)}%` }}
@@ -2672,6 +2733,20 @@ export const App: React.FC = () => {
               </div>
             )}
           </div>
+        )}
+        {/* HOOK PULL CHAIN STREAK */}
+        {chainStreak && (
+          <div
+            key={chainStreak.id}
+            className="chain-streak"
+            style={{
+              left: `${chainStreak.x0}px`,
+              top: `${chainStreak.y0}px`,
+              width: `${chainStreak.len}px`,
+              transform: `rotate(${chainStreak.angleDeg}deg)`,
+            }}
+            aria-hidden="true"
+          />
         )}
         {/* CARD-CAST FLY-OUT WHOOSH TRAIL */}
         {castGhost && (
