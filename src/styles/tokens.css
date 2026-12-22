@@ -1,48 +1,79 @@
 :root {
-  /* Surfaces — worn wood, parchment, dark felt */
-  --bg-desk: #1b1410;
-  --bg-felt: #261d17;
-  --surface-panel: #2b211a;
-  --surface-card: #efe3c8;
-  --surface-card-dim: #d8c7a3;
+  /* Hoyoverse Dark-Glass Obsidian Surfaces */
+  --bg-void: #0a0c14;
+  --bg-obsidian: #121521;
+  --bg-obsidian-elevated: #1c2233;
+  --bg-glass: rgba(18, 21, 33, 0.82);
+  --bg-glass-strong: rgba(18, 21, 33, 0.92);
+  --bg-glass-card: rgba(24, 30, 46, 0.9);
+  --bg-glass-soft: rgba(28, 34, 51, 0.68);
 
-  /* Semantic Text Pairs (Guaranteed Contrast) */
-  --text-on-dark: #f4ead5;
-  --text-muted-dark: #b8a68e;
-  --text-on-card: #140e0b;
-  --text-muted-card: #5a4a3d;
+  /* Metallic Borders & Hairlines */
+  --border-metal: #3a435e;
+  --border-metal-bright: #5a678c;
+  --border-glass: 1px solid var(--border-metal);
+  --border-glass-bright: 1px solid rgba(245, 242, 235, 0.22);
 
-  /* Ink & Game Accents */
-  --ink: #140e0b;
-  --accent-sun: #f0a500;
-  --accent-stamp: #d93829;
-  --accent-block: #3a6b8c;
-  --accent-flaw: #8f2438;
-  --accent-heal: #4f7a38;
+  /* Semantic Text Pairs */
+  --text-ivory: #f5f2eb;
+  --text-secondary: #c4cce0;
+  --text-muted: #8490b0;
+  --text-dark: #0e111a;
 
-  /* Typography (Google Fonts: Oswald 600/700, Space Grotesk 400/600/700, IBM Plex Mono 500/700) */
-  --font-display: "Oswald", "Arial Narrow", sans-serif;
-  --font-body: "Space Grotesk", "Trebuchet MS", sans-serif;
-  --font-mono: "IBM Plex Mono", "Courier New", monospace;
+  /* Role Accents (Locked v0.2 Palette) */
+  --mumei-primary: #2ecc71;
+  --mumei-secondary: #ffb703;
+  --gm-primary: #9b2358;
+  --gm-secondary: #e9c46a;
+  --lili-primary: #8e7cc3;
+  --lili-secondary: #56cfe1;
+  --foreman-primary: #f95738;
+  --foreman-glow: #ff7b47;
 
-  /* Comic Borders & Hard Offset Shadows */
-  --border-ink: 3px solid var(--ink);
-  --border-thin: 2px solid var(--ink);
-  --shadow-hard: 4px 4px 0 var(--ink);
-  --shadow-hard-lg: 7px 7px 0 var(--ink);
-  --radius-card: 4px;
+  /* Combat Semantic Accents */
+  --accent-sun: #ffb703;
+  --accent-molten: #ff9f1c;
+  --accent-crimson: #e63946;
+  --accent-block: #4ea8de;
+  --accent-heal: #2ecc71;
+  --accent-flaw: #c1121f;
+  --accent-violet: #8e7cc3;
+  --accent-cyan: #56cfe1;
+
+  /* Sky Phase Colors */
+  --sky-dawn: #f48c72;
+  --sky-peak: #ffb703;
+  --sky-dusk: #c85a6e;
+  --sky-night: #4a63b8;
+
+  /* Typography */
+  --font-display: "Oswald", "Rajdhani", "Arial Narrow", sans-serif;
+  --font-body: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+  /* Elevation & Glass Shadows */
+  --shadow-glass: 0 8px 24px rgba(4, 6, 14, 0.55);
+  --shadow-card: 0 6px 18px rgba(4, 6, 14, 0.62);
+  --shadow-glow-gold: 0 0 18px rgba(255, 183, 3, 0.42);
+  --shadow-glow-crimson: 0 0 18px rgba(230, 57, 70, 0.5);
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
 
   /* Snappy Easing */
   --ease-snap: cubic-bezier(0.22, 1.35, 0.36, 1);
   --ease-slam: cubic-bezier(0.7, 0, 0.84, 0);
+  --ease-glass: cubic-bezier(0.16, 1, 0.3, 1);
 
   /* Locked Z-Index Stack */
   --z-environment: 0;
+  --z-sky-overlay: 4;
   --z-entities: 10;
-  --z-hud: 20;
-  --z-hand: 30;
-  --z-targeting: 40;
-  --z-dice: 50;
-  --z-cutscene: 60;
-  --z-modal: 70;
+  --z-hud: 25;
+  --z-hand: 35;
+  --z-targeting: 45;
+  --z-dice: 55;
+  --z-cutscene: 65;
+  --z-modal: 80;
 }

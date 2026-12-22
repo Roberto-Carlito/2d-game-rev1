@@ -2,42 +2,67 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   CardDef,
   D20Tier,
+  EnemyRowTarget,
   GameState,
   PlayerIntent,
   SelectableLiliMode,
   SimEvent,
+  SkyClue,
+  SkyPhase,
   UnitId,
   UnitState,
 } from '../shared/contracts';
 import { CARD_DEFS } from '../simulation/cards';
 import {
+  advanceSkyCycle,
   applyPlayerIntent,
+  canMoveRow,
   canPlayCard,
   canPlaySignature,
+  canSwapRow,
+  canUseSnore,
   computeHostileIntentDamage,
   createInitialGameState,
+  getActiveActionIntent,
+  getActiveBonusIntent,
   getActiveSignatureCardDef,
+  getEffectiveFrontUnits,
   getUnit,
+  getUnitRow,
   hasBlocksActionsAndCleanses,
-  isHighNoonTurn,
+  isUnitWideOpen,
   isValidTargetForRule,
+  isVanguardEmpty,
+  selectEnemyIntentsForTurn,
   startNextFight,
 } from '../simulation/combat';
 import { RngFn } from '../simulation/rng';
 import { COMBO_TAG_STATUS_IDS, STATUS_META } from '../simulation/statusMeta';
 import { COMIC_ASSETS } from './assets';
-import { CardArtMedallion, D20DieSvg, EnergyPipSvg, ShieldIconSvg } from './ComicIcons';
+import {
+  ActionDiamondIconSvg,
+  BonusActionIconSvg,
+  CardArtMedallion,
+  D20DieSvg,
+  EnergyPipSvg,
+  HalfCrescentSkyArc,
+  PeakSealIconSvg,
+  ReactionHexIconSvg,
+  ShatteredShieldIconSvg,
+  ShieldIconSvg,
+} from './ComicIcons';
 import { sfx } from './sfx';
 
 type SelectedPendingAction =
   | { kind: 'card'; actorId: UnitId; cardUid: string; def: CardDef }
-  | { kind: 'signature'; actorId: UnitId; def: CardDef };
+  | { kind: 'signature'; actorId: UnitId; def: CardDef }
+  | { kind: 'swap'; actorId: UnitId };
 
 interface FloatingPopup {
   id: number;
   unitId: UnitId;
   text: string;
-  tone: 'dmg' | 'block' | 'heal' | 'stagger';
+  tone: 'dmg' | 'block' | 'heal' | 'stagger' | 'pull' | 'rxn';
 }
 
 interface CutsceneState {
@@ -45,6 +70,7 @@ interface CutsceneState {
   kicker: string;
   headline: string;
   portrait: string;
+  accent: string;
   isFail?: boolean;
 }
 
@@ -55,12 +81,41 @@ interface DiceDisplayState {
   seq: number;
 }
 
+interface RoleTheme {
+  className: string;
+  primary: string;
+  secondary: string;
+}
+
+const ROLE_THEMES: Record<string, RoleTheme> = {
+  'unit.mumei': {
+    className: 'role-mumei',
+    primary: '#2ecc71',
+    secondary: '#ffb703',
+  },
+  'unit.gm': {
+    className: 'role-gm',
+    primary: '#9b2358',
+    secondary: '#e9c46a',
+  },
+  'unit.lili': {
+    className: 'role-lili',
+    primary: '#8e7cc3',
+    secondary: '#56cfe1',
+  },
+  'enemy.foreman': {
+    className: 'role-foreman',
+    primary: '#f95738',
+    secondary: '#ffb703',
+  },
+};
+
 const TIER_BRACKET_LABEL: Record<D20Tier, string> = {
-  nat1: '1 = NAT1',
-  oops: '2-6 = OOPS',
-  solid: '7-14 = SOLID',
-  big: '15-19 = BIG',
-  nat20: '20 = NAT20',
+  nat1: '1 · NAT 1',
+  oops: '2-6 · OOPS',
+  solid: '7-14 · SOLID',
+  big: '15-19 · BIG',
+  nat20: '20 · NAT 20',
 };
 
 const SPRITE_BY_UNIT: Record<string, string> = {
@@ -78,14 +133,49 @@ const FORCED_TIER_TO_ROLL: Record<D20Tier, number> = {
   nat20: 20,
 };
 
+const SKY_PHASE_LABEL: Record<SkyPhase, string> = {
+  dawn: 'DAWN',
+  peak: 'PEAK',
+  dusk: 'DUSK',
+  night: 'NIGHT',
+};
+
+const SKY_CLUE_LABEL: Record<SkyClue, string> = {
+  brightening: 'Brightening',
+  dimming: 'Dimming',
+  anomalous: 'Anomalous',
+};
+
+function getRowTargetPill(rowTarget?: EnemyRowTarget): { label: string; tone: string } {
+  switch (rowTarget) {
+    case 'vanguard_only':
+      return { label: 'FRONT AoE', tone: 'front' };
+    case 'rearguard_priority':
+      return { label: 'HOOK REAR → FRONT', tone: 'hook' };
+    case 'lowest_hp':
+      return { label: 'EXPOSED ST', tone: 'exposed' };
+    case 'all_rows':
+      return { label: 'ALL ROWS', tone: 'all' };
+    default:
+      return { label: 'STRIKE', tone: 'front' };
+  }
+}
+
+function getBonusShortLabel(intentId: string, fallbackName: string): string {
+  if (intentId === 'intent.brace_rig') return 'BRACE +6 BLK';
+  if (intentId === 'intent.stoke_furnace') return 'STOKE +2 DMG';
+  return fallbackName.toUpperCase();
+}
+
 function describeCutscene(tag: string): CutsceneState {
   switch (tag) {
     case 'cruel_sun_success':
       return {
         tag,
-        kicker: 'MUMEI // HIGH NOON ULTIMATE',
+        kicker: 'MUMEI // PEAK ZENITH ULTIMATE',
         headline: 'CRUEL SUN — SOLAR ZENITH!',
         portrait: COMIC_ASSETS.mumei,
+        accent: '#ffb703',
       };
     case 'cruel_sun_fail':
       return {
@@ -93,6 +183,7 @@ function describeCutscene(tag: string): CutsceneState {
         kicker: 'MUMEI // SOLAR BACKFIRE',
         headline: 'BLINDED BY THE RIND!',
         portrait: COMIC_ASSETS.mumei,
+        accent: '#e63946',
         isFail: true,
       };
     case 'gm_jump':
@@ -101,6 +192,7 @@ function describeCutscene(tag: string): CutsceneState {
         kicker: 'GM // VELVET SYNDICATE AUDIT',
         headline: 'NIG YOU GON GET JUMP!',
         portrait: COMIC_ASSETS.gm,
+        accent: '#e9c46a',
       };
     case 'lili_manic_panic':
       return {
@@ -108,6 +200,7 @@ function describeCutscene(tag: string): CutsceneState {
         kicker: "LILI // MODE A: DON'T LEAVE ME ALONE!",
         headline: 'MANIC PANIC HYSTERIA!',
         portrait: COMIC_ASSETS.lili,
+        accent: '#56cfe1',
       };
     case 'lili_crash_out':
       return {
@@ -115,6 +208,7 @@ function describeCutscene(tag: string): CutsceneState {
         kicker: 'LILI // MODE B: BRO WHAT THE F—!!',
         headline: 'CRASH-OUT SONIC BLAST!',
         portrait: COMIC_ASSETS.lili,
+        accent: '#8e7cc3',
       };
     case 'lili_overdrive':
     default:
@@ -123,6 +217,7 @@ function describeCutscene(tag: string): CutsceneState {
         kicker: 'LILI // CAST #3 MERGED LIMIT BREAK',
         headline: 'OVERDRIVE FINALE... ZZZ!',
         portrait: COMIC_ASSETS.lili,
+        accent: '#56cfe1',
       };
   }
 }
@@ -140,29 +235,105 @@ function formatSimEventLog(ev: SimEvent, state: GameState): string {
     }
     case 'REACTION_TRIGGERED':
       return `INTERCEPT! ${nameOf(ev.protectorId)} shielded ${nameOf(ev.protectedAllyId)} (${ev.amount} DMG)!`;
+    case 'ENEMY_REACTION_TRIGGERED':
+      return `COUNTER! ${nameOf(ev.enemyId)}'s ${ev.reactionName} struck ${nameOf(ev.targetId)} for ${ev.damage} DMG (+${ev.blockGained} BLK)!`;
     case 'FLAW_AUTO_FIRED':
       return `FLAW! ${nameOf(ev.unitId)}'s ${ev.cardName} auto-fired for ${ev.damage} DMG!`;
     case 'ENEMY_STAGGERED':
       return `STAGGERED! ${nameOf(ev.enemyId)}'s ${ev.intentName} interrupted (${ev.reason})!`;
     case 'ENEMY_ACTION': {
+      const slotTag = ev.slot === 'bonus' ? '[BONUS] ' : '';
       if (ev.blockGained !== undefined) {
-        return `${nameOf(ev.enemyId)} used ${ev.intentName} (+${ev.blockGained} BLK).`;
+        return `${slotTag}${nameOf(ev.enemyId)} used ${ev.intentName} (+${ev.blockGained} BLK).`;
       }
-      return `${nameOf(ev.enemyId)} used ${ev.intentName} (${ev.effectiveDamage ?? 0} DMG).`;
+      if (ev.effectiveDamage !== undefined) {
+        return `${slotTag}${nameOf(ev.enemyId)} used ${ev.intentName} (${ev.effectiveDamage} DMG).`;
+      }
+      return `${slotTag}${nameOf(ev.enemyId)} used ${ev.intentName}.`;
     }
     case 'SHAKE_AWAKE':
       return `${nameOf(ev.actorId)} shook ${nameOf(ev.targetId)} awake (+${ev.energyRefunded}E)!`;
+    case 'SNORE_CAST':
+      return `${nameOf(ev.actorId)} cast 0E SNORE (${ev.enemyDamage} DMG enemies / ${ev.allyDamage} DMG teammates)!`;
+    case 'ROW_MOVED':
+      return `${nameOf(ev.unitId)} shifted ${ev.fromRow.toUpperCase()} -> ${ev.toRow.toUpperCase()} (0E).`;
+    case 'ROW_SWAPPED':
+      return `${nameOf(ev.actorId)} swapped rows with ${nameOf(ev.allyId)} (0E).`;
+    case 'UNIT_PULLED_TO_ROW':
+      return `HOOK PULL! ${nameOf(ev.enemyId)} yanked ${nameOf(ev.targetId)} into ${ev.toRow.toUpperCase()}!`;
     case 'SIGNATURE_UNLOCKED':
       return `${nameOf(ev.unitId)} unlocked ${ev.mode.replace(/_/g, ' ').toUpperCase()}!`;
     case 'SIGNATURE_CHOICE_REQUIRED':
       return `${nameOf(ev.unitId)} signature unlocked (${ev.reason}) — choose a mode!`;
     case 'COMATOSE_WAKE_CHECK':
+      if (ev.autoWoke) {
+        return `${nameOf(ev.unitId)} auto-woke cleanly from Comatose (Turn 2 cap)!`;
+      }
       return `${nameOf(ev.unitId)} Comatose Wake Roll: ${ev.roll} (${ev.tier.toUpperCase()}) -> ${
-        ev.wokeCleanly ? 'WOKE CLEANLY!' : 'DROWSY (-1E)'
+        ev.wokeCleanly ? 'WOKE CLEANLY!' : 'STILL ASLEEP'
       }`;
-    case 'TURN_STARTED':
-      return `--- TURN ${ev.turn} START${ev.turn % 5 === 3 ? ' [HIGH NOON]' : ''} ---`;
+    case 'TURN_STARTED': {
+      const phaseTag = ev.skyPhase ? ` [${ev.skyPhase.toUpperCase()}]` : '';
+      return `--- TURN ${ev.turn} START${phaseTag} ---`;
+    }
   }
+}
+
+type FormationSlotId = 'P1' | 'P2' | 'P3' | 'P4' | 'P5' | 'P6';
+
+interface FormationSlotEntry {
+  slotId: FormationSlotId;
+  row: 'vanguard' | 'rearguard';
+  unit: UnitState | null;
+}
+
+/**
+ * Maps party units into the 5-slot staggered 2.5D formation (summon-ready):
+ * - Vanguard (Front): P1 (top), P2 (mid), P3 (bottom), scale 1.0x
+ * - Rearguard (Back): P4 (between P1/P2), P5 (between P2/P3), scale ~0.85x
+ * - Graceful P6 fallback only if 3+ units all stack in Rearguard
+ */
+function buildStaggeredPartySlots(partyUnits: UnitState[]): FormationSlotEntry[] {
+  const vanguard = partyUnits.filter((u) => getUnitRow(u) === 'vanguard');
+  const rearguard = partyUnits.filter((u) => getUnitRow(u) === 'rearguard');
+
+  const slotMap: Record<FormationSlotId, UnitState | null> = {
+    P1: null,
+    P2: null,
+    P3: null,
+    P4: null,
+    P5: null,
+    P6: null,
+  };
+
+  if (vanguard.length === 1) {
+    slotMap.P2 = vanguard[0];
+  } else if (vanguard.length === 2) {
+    slotMap.P1 = vanguard[0];
+    slotMap.P3 = vanguard[1];
+  } else if (vanguard.length >= 3) {
+    slotMap.P1 = vanguard[0];
+    slotMap.P2 = vanguard[1];
+    slotMap.P3 = vanguard[2];
+  }
+
+  if (rearguard.length >= 1) slotMap.P4 = rearguard[0];
+  if (rearguard.length >= 2) slotMap.P5 = rearguard[1];
+  if (rearguard.length >= 3) slotMap.P6 = rearguard[2];
+
+  const entries: FormationSlotEntry[] = [
+    { slotId: 'P1', row: 'vanguard', unit: slotMap.P1 },
+    { slotId: 'P4', row: 'rearguard', unit: slotMap.P4 },
+    { slotId: 'P2', row: 'vanguard', unit: slotMap.P2 },
+    { slotId: 'P5', row: 'rearguard', unit: slotMap.P5 },
+    { slotId: 'P3', row: 'vanguard', unit: slotMap.P3 },
+  ];
+
+  if (slotMap.P6) {
+    entries.push({ slotId: 'P6', row: 'rearguard', unit: slotMap.P6 });
+  }
+
+  return entries;
 }
 
 export const App: React.FC = () => {
@@ -171,7 +342,7 @@ export const App: React.FC = () => {
   const [pendingAction, setPendingAction] = useState<SelectedPendingAction | null>(null);
   const [inspectedCard, setInspectedCard] = useState<CardDef | null>(null);
   const [combatLog, setCombatLog] = useState<string[]>([
-    '--- TURN 1 START --- Stagger Haymaker with Marked + Scorched!',
+    '--- TURN 1 START [DAWN] --- Track the Sky Cycle to unleash CRUEL SUN at Peak!',
   ]);
   const [showLog, setShowLog] = useState<boolean>(false);
   const [showDebug, setShowDebug] = useState<boolean>(false);
@@ -179,11 +350,13 @@ export const App: React.FC = () => {
   const [sfxEnabled, setSfxEnabled] = useState<boolean>(true);
   const [lock16x9, setLock16x9] = useState<boolean>(true);
 
-  // Visual presentation animations (all timers canceled cleanly on Reset/Rematch!)
+  // Visual presentation animations (all timers canceled cleanly on Reset/Rematch)
   const [diceWidget, setDiceWidget] = useState<DiceDisplayState | null>(null);
   const [cutscene, setCutscene] = useState<CutsceneState | null>(null);
   const [floaters, setFloaters] = useState<FloatingPopup[]>([]);
   const [entityAnim, setEntityAnim] = useState<Record<UnitId, string>>({});
+  const [stageShake, setStageShake] = useState<'none' | 'light' | 'heavy'>('none');
+  const [hitstopActive, setHitstopActive] = useState<boolean>(false);
   const [bossBark, setBossBark] = useState<string>('"NO BREAKS IN MY QUARRY!"');
 
   const timersRef = useRef<Set<number>>(new Set());
@@ -217,19 +390,28 @@ export const App: React.FC = () => {
     return () => (targetRoll - 0.5) / 20;
   }, [forcedTier]);
 
+  const triggerHitstopAndShake = useCallback(
+    (intensity: 'light' | 'heavy') => {
+      setHitstopActive(true);
+      scheduleTimer(() => setHitstopActive(false), intensity === 'heavy' ? 105 : 65);
+      setStageShake(intensity);
+      scheduleTimer(() => setStageShake('none'), intensity === 'heavy' ? 380 : 240);
+    },
+    [scheduleTimer]
+  );
+
   const triggerPresentationForTransition = useCallback(
     (prev: GameState, next: GameState) => {
       if (next === prev) return;
 
-      // Append logs
       if (next.recentEvents.length > 0) {
         const lines = next.recentEvents.map((e) => formatSimEventLog(e, next));
-        setCombatLog((old) => [...lines.reverse(), ...old].slice(0, 45));
+        setCombatLog((old) => [...lines.reverse(), ...old].slice(0, 50));
       }
 
-      // Diff HP & Block to spawn crisp comic floating popups
       const newFloaters: FloatingPopup[] = [];
       const nextAnims: Record<UnitId, string> = {};
+      let maxDamageDealt = 0;
 
       for (const nextU of next.units) {
         const prevU = prev.units.find((u) => u.id === nextU.id);
@@ -238,10 +420,12 @@ export const App: React.FC = () => {
         const blkDelta = nextU.block - prevU.block;
 
         if (hpDelta < 0) {
+          const dmg = Math.abs(hpDelta);
+          maxDamageDealt = Math.max(maxDamageDealt, dmg);
           newFloaters.push({
             id: popupSeqRef.current++,
             unitId: nextU.id,
-            text: `${hpDelta} HP`,
+            text: `-${dmg}`,
             tone: 'dmg',
           });
           nextAnims[nextU.id] = 'anim-hit-shake';
@@ -262,14 +446,17 @@ export const App: React.FC = () => {
         }
       }
 
-      // Inspect events for directional lunges, D20 dice widget, cutscenes, and boss barks
+      let triggerShake: 'none' | 'light' | 'heavy' =
+        maxDamageDealt >= 12 ? 'heavy' : maxDamageDealt >= 6 ? 'light' : 'none';
+
       for (const ev of next.recentEvents) {
         if (ev.type === 'CARD_RESOLVED') {
-          nextAnims[ev.actorId] = 'anim-lunge-up';
+          nextAnims[ev.actorId] = 'anim-lunge-right';
           if (ev.roll !== undefined && ev.tier) {
             const isHigh = ev.tier === 'big' || ev.tier === 'nat20';
             const isFail = ev.tier === 'nat1';
             sfx.diceRoll(isHigh, isFail);
+            if (ev.tier === 'nat20') triggerShake = 'heavy';
             setDiceWidget({
               roll: ev.roll,
               tier: ev.tier,
@@ -281,19 +468,62 @@ export const App: React.FC = () => {
           }
           if (ev.cutsceneTag) {
             sfx.cutsceneSlash();
+            triggerShake = 'heavy';
             setCutscene(describeCutscene(ev.cutsceneTag));
-            scheduleTimer(() => setCutscene(null), 1200);
+            scheduleTimer(() => setCutscene(null), 1250);
           }
-        } else if (ev.type === 'COMATOSE_WAKE_CHECK') {
-          sfx.diceRoll(ev.wokeCleanly, !ev.wokeCleanly);
-          setDiceWidget({
-            roll: ev.roll,
-            tier: ev.tier,
-            label: 'WAKE CHECK',
-            seq: diceSeqRef.current++,
+        } else if (ev.type === 'ROW_MOVED') {
+          sfx.rowSlide();
+          nextAnims[ev.unitId] = 'anim-row-shift';
+        } else if (ev.type === 'ROW_SWAPPED') {
+          sfx.rowSlide();
+          nextAnims[ev.actorId] = 'anim-row-shift';
+          nextAnims[ev.allyId] = 'anim-row-shift';
+        } else if (ev.type === 'UNIT_PULLED_TO_ROW') {
+          sfx.hookPull();
+          triggerShake = 'heavy';
+          nextAnims[ev.targetId] = 'anim-hook-yank';
+          newFloaters.push({
+            id: popupSeqRef.current++,
+            unitId: ev.targetId,
+            text: 'HOOKED FRONT!',
+            tone: 'pull',
           });
+          setBossBark('"GET BACK UP FRONT!"');
+        } else if (ev.type === 'SNORE_CAST') {
+          sfx.snoreWave();
+          triggerShake = 'light';
+          nextAnims[ev.actorId] = 'anim-row-shift';
+          newFloaters.push({
+            id: popupSeqRef.current++,
+            unitId: ev.actorId,
+            text: 'ZZZ SHOCKWAVE!',
+            tone: 'stagger',
+          });
+        } else if (ev.type === 'ENEMY_REACTION_TRIGGERED') {
+          sfx.reactionCounter();
+          triggerShake = 'heavy';
+          nextAnims[ev.enemyId] = 'anim-lunge-left';
+          newFloaters.push({
+            id: popupSeqRef.current++,
+            unitId: ev.enemyId,
+            text: 'COUNTER!',
+            tone: 'rxn',
+          });
+          setBossBark('"THREE HITS? MY TURN!"');
+        } else if (ev.type === 'COMATOSE_WAKE_CHECK') {
+          if (!ev.autoWoke) {
+            sfx.diceRoll(ev.wokeCleanly, !ev.wokeCleanly);
+            setDiceWidget({
+              roll: ev.roll,
+              tier: ev.tier,
+              label: 'WAKE CHECK',
+              seq: diceSeqRef.current++,
+            });
+          }
         } else if (ev.type === 'ENEMY_STAGGERED') {
           sfx.shieldClang();
+          triggerShake = 'heavy';
           newFloaters.push({
             id: popupSeqRef.current++,
             unitId: ev.enemyId,
@@ -303,12 +533,24 @@ export const App: React.FC = () => {
           nextAnims[ev.enemyId] = 'anim-hit-shake';
           setBossBark('"ARGH— MY RIG JAMMED?!"');
         } else if (ev.type === 'ENEMY_ACTION') {
-          sfx.heavySlam();
-          nextAnims[ev.enemyId] = 'anim-slam-down';
-          if (ev.blockGained) {
-            setBossBark('"IRON PLATES LOCKED!"');
+          if (ev.slot === 'bonus') {
+            sfx.shieldClang();
+            if (ev.intentId === 'intent.brace_rig') {
+              setBossBark('"IRON PLATES LOCKED!"');
+            } else {
+              setBossBark('"STOKING THE FURNACE!"');
+            }
           } else {
-            setBossBark('"EAT QUARRY STEEL!"');
+            sfx.heavySlam();
+            triggerShake = 'heavy';
+            nextAnims[ev.enemyId] = 'anim-lunge-left';
+            if (ev.intentId === 'intent.hook_pull') {
+              setBossBark('"GET OVER HERE!"');
+            } else if (ev.intentId === 'intent.rivet_slam') {
+              setBossBark('"WIDE OPEN! RIVET SLAM!"');
+            } else {
+              setBossBark('"EAT QUARRY STEEL!"');
+            }
           }
         } else if (ev.type === 'REACTION_TRIGGERED') {
           sfx.shieldClang();
@@ -319,10 +561,16 @@ export const App: React.FC = () => {
             tone: 'block',
           });
         } else if (ev.type === 'TURN_STARTED') {
-          if (ev.turn % 5 === 3) {
-            setBossBark('"HIGH NOON?! WATCH THAT KNIGHT..."');
+          if (ev.skyPhase === 'peak') {
+            setBossBark('"SKY HIT PEAK?! WATCH THAT KNIGHT..."');
+          } else if (ev.skyPhase === 'night') {
+            setBossBark('"DARKNESS FALLS OVER THE RIG."');
           }
         }
+      }
+
+      if (triggerShake !== 'none') {
+        triggerHitstopAndShake(triggerShake);
       }
 
       if (newFloaters.length > 0) {
@@ -330,15 +578,15 @@ export const App: React.FC = () => {
         const idsToRemove = new Set(newFloaters.map((f) => f.id));
         scheduleTimer(() => {
           setFloaters((old) => old.filter((f) => !idsToRemove.has(f.id)));
-        }, 920);
+        }, 950);
       }
 
       if (Object.keys(nextAnims).length > 0) {
         setEntityAnim(nextAnims);
-        scheduleTimer(() => setEntityAnim({}), 420);
+        scheduleTimer(() => setEntityAnim({}), 480);
       }
     },
-    [scheduleTimer]
+    [scheduleTimer, triggerHitstopAndShake]
   );
 
   const dispatchIntent = useCallback(
@@ -355,7 +603,6 @@ export const App: React.FC = () => {
     [getActiveRng, triggerPresentationForTransition]
   );
 
-  // Full Rematch / Reset (clears timers, recentEvents, pendingSignatureChoice, ultimateCastCount -> 0)
   const handleFullRematch = useCallback(() => {
     clearAllTimers();
     setPendingAction(null);
@@ -363,16 +610,17 @@ export const App: React.FC = () => {
     setCutscene(null);
     setFloaters([]);
     setEntityAnim({});
+    setStageShake('none');
+    setHitstopActive(false);
     setInspectedCard(null);
     const fresh = createInitialGameState();
     fresh.recentEvents = [];
     setGameState(fresh);
     setSelectedHeroId('unit.mumei');
     setBossBark('"ROUND ONE! BACK TO THE PIT!"');
-    setCombatLog(['--- FULL REMATCH (ultimateCastCount = 0) ---']);
+    setCombatLog(['--- FULL REMATCH (v0.2 Quarry Rig) ---']);
   }, [clearAllTimers]);
 
-  // Next Fight in Run (persists ultimateCastCount across fights, resets per-fight comatose/drowsy/cooldowns)
   const handleNextFightKeepCasts = useCallback(() => {
     clearAllTimers();
     setPendingAction(null);
@@ -380,6 +628,8 @@ export const App: React.FC = () => {
     setCutscene(null);
     setFloaters([]);
     setEntityAnim({});
+    setStageShake('none');
+    setHitstopActive(false);
     setInspectedCard(null);
     setGameState((prev) => {
       const next = startNextFight(prev);
@@ -393,7 +643,6 @@ export const App: React.FC = () => {
     setBossBark('"ANOTHER SHIFT?! BRING IT!"');
   }, [clearAllTimers]);
 
-  // Ready all living party heroes sequentially in one smooth step
   const handleEndPartyTurn = useCallback(() => {
     setPendingAction(null);
     setGameState((prev) => {
@@ -411,29 +660,26 @@ export const App: React.FC = () => {
     });
   }, [getActiveRng, triggerPresentationForTransition]);
 
-  // Keep selectedHeroId pointing at a living hero if possible
+  const partyUnits = useMemo(
+    () => gameState.units.filter((u) => u.faction === 'party'),
+    [gameState.units]
+  );
+
   const activeHero = useMemo(() => {
     const current = getUnit(gameState, selectedHeroId);
     if (current && current.faction === 'party') return current;
-    return gameState.units.find((u) => u.faction === 'party')!;
-  }, [gameState, selectedHeroId]);
+    return partyUnits[0];
+  }, [gameState, partyUnits, selectedHeroId]);
 
   const boss = useMemo(
     () => gameState.units.find((u) => u.faction === 'hostile')!,
-    [gameState]
+    [gameState.units]
   );
 
-  // Crescent visual arrangement: Left = GM, Center-Front = Mumei, Right = Lili
-  const crescentHeroes = useMemo(() => {
-    const gm = getUnit(gameState, 'unit.gm')!;
-    const mumei = getUnit(gameState, 'unit.mumei')!;
-    const lili = getUnit(gameState, 'unit.lili')!;
-    return [
-      { unit: gm, roleClass: 'slot-wing' },
-      { unit: mumei, roleClass: 'slot-center' },
-      { unit: lili, roleClass: 'slot-wing' },
-    ];
-  }, [gameState]);
+  const formationSlots = useMemo(() => buildStaggeredPartySlots(partyUnits), [partyUnits]);
+  const vanguardEmpty = useMemo(() => isVanguardEmpty(gameState), [gameState]);
+  const sky = gameState.skyCycle;
+  const isPeakSky = sky.currentPhase === 'peak';
 
   const liliUnit = getUnit(gameState, 'unit.lili')!;
   const liliIsStandardDrowsy =
@@ -441,9 +687,22 @@ export const App: React.FC = () => {
     (liliUnit.statuses['status.drowsy'] ?? 0) > 0 &&
     !hasBlocksActionsAndCleanses(liliUnit);
 
-  const isHighNoon = isHighNoonTurn(gameState.turn, { mod: 5, rem: 3 });
+  // Swap button handler: 1-tap immediate swap if exactly 1 opposite-row living ally; else target mode
+  const handleSwapTrigger = (unit: UnitState, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (pendingAction?.kind === 'swap' && pendingAction.actorId === unit.id) {
+      setPendingAction(null);
+      return;
+    }
+    const oppositeAllies = partyUnits.filter((ally) => canSwapRow(gameState, unit.id, ally.id).ok);
+    if (oppositeAllies.length === 1) {
+      dispatchIntent({ type: 'SWAP_ROW', unitId: unit.id, allyId: oppositeAllies[0].id });
+    } else if (oppositeAllies.length > 1) {
+      sfx.cardSnap();
+      setPendingAction({ kind: 'swap', actorId: unit.id });
+    }
+  };
 
-  // Card click handler: immediate cast for self/all_enemies/all_allies; target selection for enemy/ally/other_ally
   const handleCardClick = (actor: UnitState, cardUid: string, def: CardDef) => {
     setInspectedCard(def);
     if (pendingAction?.kind === 'card' && pendingAction.cardUid === cardUid) {
@@ -510,6 +769,9 @@ export const App: React.FC = () => {
   const isUnitValidPendingTarget = useCallback(
     (candidateId: UnitId): boolean => {
       if (!pendingAction) return false;
+      if (pendingAction.kind === 'swap') {
+        return canSwapRow(gameState, pendingAction.actorId, candidateId).ok;
+      }
       const actor = getUnit(gameState, pendingAction.actorId);
       if (!actor) return false;
       return isValidTargetForRule(gameState, actor, pendingAction.def.targetRule, candidateId)
@@ -520,7 +782,13 @@ export const App: React.FC = () => {
 
   const handleUnitClicked = (unit: UnitState) => {
     if (pendingAction && isUnitValidPendingTarget(unit.id)) {
-      if (pendingAction.kind === 'card') {
+      if (pendingAction.kind === 'swap') {
+        dispatchIntent({
+          type: 'SWAP_ROW',
+          unitId: pendingAction.actorId,
+          allyId: unit.id,
+        });
+      } else if (pendingAction.kind === 'card') {
         dispatchIntent({
           type: 'PLAY_CARD',
           actorId: pendingAction.actorId,
@@ -544,35 +812,39 @@ export const App: React.FC = () => {
   };
 
   // =========================================================================
-  // DEBUG / PLAYTEST #1 SHORTCUTS (Section 10)
+  // PLAYTEST / DEBUG SHORTCUTS (v0.2)
   // =========================================================================
-  const debugJumpToTurn3 = () => {
+  const debugAdvanceSkyPhase = () => {
     setPendingAction(null);
     setGameState((prev) => {
       const next = structuredClone(prev);
-      next.turn = 3;
-      const foreman = getUnit(next, 'enemy.foreman')!;
-      foreman.intentIndex = 2; // Brace the Rig
-      foreman.block = 10;
+      next.turn += 1;
+      advanceSkyCycle(next.skyCycle, next.turn);
+      return next;
+    });
+  };
+
+  const debugJumpToPeakCruelSun = () => {
+    setPendingAction(null);
+    setGameState((prev) => {
+      const next = structuredClone(prev);
+      // Advance until currentPhase === 'peak'
+      let safety = 0;
+      while (next.skyCycle.currentPhase !== 'peak' && safety < 6) {
+        next.turn += 1;
+        advanceSkyCycle(next.skyCycle, next.turn);
+        safety++;
+      }
       const mumei = getUnit(next, 'unit.mumei')!;
       if (!mumei.hand.some((c) => c.defId === 'card.cruel_sun')) {
         const fromDraw = mumei.drawPile.findIndex((c) => c.defId === 'card.cruel_sun');
         if (fromDraw >= 0) {
           mumei.hand.push(mumei.drawPile.splice(fromDraw, 1)[0]);
         } else {
-          mumei.hand.push({ uid: `debug::cruel_sun::${next.nextCardSeq++}`, defId: 'card.cruel_sun' });
-        }
-      }
-      const gm = getUnit(next, 'unit.gm')!;
-      if (gm.pinnedSignature) gm.pinnedSignature.cooldown = 0;
-      if (!gm.hand.some((c) => c.defId === 'card.syndicate_shakedown')) {
-        gm.hand.push({ uid: `debug::shakedown::${next.nextCardSeq++}`, defId: 'card.syndicate_shakedown' });
-      }
-      const lili = getUnit(next, 'unit.lili')!;
-      if (lili.pinnedSignature) {
-        lili.pinnedSignature.cooldown = 0;
-        if (!lili.pinnedSignature.unlockedMode && next.ultimateCastCount === 0) {
-          next.pendingSignatureChoice = { unitId: 'unit.lili', reason: 'natural_unlock' };
+          mumei.hand.push({
+            uid: `debug::cruel_sun::${next.nextCardSeq++}`,
+            defId: 'card.cruel_sun',
+          });
         }
       }
       for (const u of next.units) {
@@ -585,16 +857,40 @@ export const App: React.FC = () => {
     });
   };
 
+  const debugToggleLiliComatose = () => {
+    setPendingAction(null);
+    setGameState((prev) => {
+      const next = structuredClone(prev);
+      const lili = getUnit(next, 'unit.lili')!;
+      if ((lili.statuses['status.comatose'] ?? 0) > 0) {
+        delete lili.statuses['status.comatose'];
+        lili.comatoseStage = undefined;
+      } else {
+        lili.statuses['status.comatose'] = 1;
+        lili.comatoseStage = 'turn_1';
+        lili.block = Math.max(lili.block, 10);
+        lili.snoreUsedThisTurn = false;
+      }
+      const foreman = getUnit(next, 'enemy.foreman')!;
+      selectEnemyIntentsForTurn(next, foreman);
+      return next;
+    });
+  };
+
   const debugDropLowHp = (mode: 'ally' | 'lili' | 'tie') => {
     setPendingAction(null);
     setGameState((prev) => {
       const next = structuredClone(prev);
       const gm = getUnit(next, 'unit.gm')!;
       const lili = getUnit(next, 'unit.lili')!;
-      if (mode === 'ally' || mode === 'tie') gm.hp = 10; // <= 14 (40% of 36)
-      if (mode === 'lili' || mode === 'tie') lili.hp = 10; // <= 12 (40% of 32)
+      if (mode === 'ally' || mode === 'tie') gm.hp = 10;
+      if (mode === 'lili' || mode === 'tie') lili.hp = 10;
 
-      if (next.ultimateCastCount === 0 && lili.pinnedSignature && !lili.pinnedSignature.unlockedMode) {
+      if (
+        next.ultimateCastCount === 0 &&
+        lili.pinnedSignature &&
+        !lili.pinnedSignature.unlockedMode
+      ) {
         lili.pinnedSignature.cooldown = 0;
         if (mode === 'tie') {
           next.pendingSignatureChoice = { unitId: 'unit.lili', reason: 'tie' };
@@ -611,65 +907,88 @@ export const App: React.FC = () => {
   };
 
   // =========================================================================
-  // BOSS INTENT TELEGRAPH COMPUTATION
+  // FOREMAN D&D TELEGRAPH COMPUTATION (Action + Bonus + Reaction)
   // =========================================================================
-  const bossIntentInfo = useMemo(() => {
-    const intents = boss.intents ?? [];
-    const idx = (boss.intentIndex ?? 0) % intents.length;
-    const intent = intents[idx];
-    if (!intent) return null;
+  const bossTelegraph = useMemo(() => {
+    const action = getActiveActionIntent(boss);
+    const bonus = getActiveBonusIntent(boss);
+    const reaction = boss.reactionDef;
 
     const effDmg =
-      intent.telegraph.baseAmount !== undefined
-        ? computeHostileIntentDamage(boss, intent.telegraph.baseAmount)
+      action?.telegraph.baseAmount !== undefined
+        ? computeHostileIntentDamage(boss, action.telegraph.baseAmount)
         : undefined;
 
     const hasMrk = (boss.statuses['status.marked'] ?? 0) > 0;
     const hasScr = (boss.statuses['status.scorched'] ?? 0) > 0;
     const willStagger =
-      intent.interruptIf !== undefined &&
-      intent.interruptIf.every((s) => (boss.statuses[s] ?? 0) > 0);
+      action?.interruptIf !== undefined &&
+      action.interruptIf.every((s) => (boss.statuses[s] ?? 0) > 0);
 
-    const livingParty = gameState.units.filter((u) => u.faction === 'party' && u.hp > 0);
-    const lowestAlly =
-      livingParty.length > 0 ? [...livingParty].sort((a, b) => a.hp - b.hp)[0] : undefined;
-    const protector =
-      lowestAlly &&
-      livingParty.find((u) => u.armedReactions.some((r) => r.protectedAllyId === lowestAlly.id));
+    const effectiveFront = getEffectiveFrontUnits(gameState);
+    const lowestFront =
+      effectiveFront.length > 0
+        ? [...effectiveFront].sort((a, b) => a.hp - b.hp)[0]
+        : undefined;
+    const wideOpenTarget = partyUnits.find((u) => isUnitWideOpen(gameState, u));
+    const singleTargetPreview =
+      action?.id === 'intent.rivet_slam' ? wideOpenTarget ?? lowestFront : undefined;
 
     return {
-      intent,
+      action,
+      bonus,
+      reaction,
       effDmg,
       hasMrk,
       hasScr,
       willStagger,
-      lowestAlly,
-      protector,
+      singleTargetPreview,
+      reactionArmed: Boolean(boss.reactionArmed),
+      reactionHits: boss.directHitsTakenThisPlayerPhase ?? 0,
+      reactionThreshold: reaction?.hitThreshold ?? 3,
+      stokedBonus: boss.nextAttackDamageBonus ?? 0,
     };
-  }, [boss, gameState.units]);
+  }, [boss, gameState, partyUnits]);
 
-  const activeBossComboTags = COMBO_TAG_STATUS_IDS.filter(
-    (s) => (boss.statuses[s] ?? 0) > 0
-  );
+  const activeBossComboTags = COMBO_TAG_STATUS_IDS.filter((s) => (boss.statuses[s] ?? 0) > 0);
+  const activeHeroTheme = ROLE_THEMES[activeHero.id] ?? ROLE_THEMES['unit.mumei'];
+
+  // Build 6-dot Sky History strip (recent up to 6 turns)
+  const skyHistoryDots = useMemo(() => {
+    const recent = sky.history.slice(-6);
+    const dots: Array<{ turn?: number; phase?: SkyPhase; isCurrent: boolean }> = recent.map(
+      (entry, idx) => ({
+        turn: entry.turn,
+        phase: entry.phase,
+        isCurrent: idx === recent.length - 1,
+      })
+    );
+    while (dots.length < 6) {
+      dots.push({ isCurrent: false });
+    }
+    return dots;
+  }, [sky.history]);
 
   return (
     <div className="fdr-shell">
-      <main className={`fdr-board ${lock16x9 ? 'mode-16x9' : ''}`}>
-        {/* TOP HUD BAR */}
+      <main
+        className={`fdr-board ${lock16x9 ? 'mode-16x9' : ''} ${
+          hitstopActive ? 'is-hitstop' : ''
+        }`}
+      >
+        {/* TOP OBSIDIAN-GLASS HUD BAR */}
         <header className="fdr-topbar">
           <div className="fdr-brand">
-            <h1 className="fdr-title-stamp" style={{ margin: 0 }}>
-              FACED DICE RPG v0.1
-            </h1>
-            <span className={`fdr-turn-pill ${isHighNoon ? 'high-noon' : ''}`}>
-              TURN {gameState.turn} {isHighNoon ? '// HIGH NOON' : ''}
-            </span>
+            <div className="fdr-title-badge">
+              <span className="fdr-title-main">FACED DICE RPG</span>
+              <span className="fdr-version-pill">v0.2</span>
+            </div>
+            <span className="hud-meta-pill">TURN {gameState.turn}</span>
             <span
-              className="fdr-turn-pill"
-              style={{ backgroundColor: 'var(--bg-desk)', color: 'var(--text-muted-dark)' }}
+              className="hud-meta-pill"
               title="Lili's Ultimate Cast Count in this Run (Cast #3 merges into Overdrive Finale)"
             >
-              LILI ULTS: {gameState.ultimateCastCount}/2
+              LILI ULTS {gameState.ultimateCastCount}/2
             </span>
           </div>
 
@@ -677,27 +996,27 @@ export const App: React.FC = () => {
             <button
               id="btn-toggle-sfx"
               type="button"
-              className="comic-btn btn-dark"
+              className="glass-btn"
               onClick={() => {
                 const next = !sfxEnabled;
                 sfx.enabled = next;
                 setSfxEnabled(next);
               }}
             >
-              SFX: {sfxEnabled ? 'ON' : 'OFF'}
+              SFX {sfxEnabled ? 'ON' : 'OFF'}
             </button>
             <button
               id="btn-toggle-aspect"
               type="button"
-              className="comic-btn btn-dark"
+              className="glass-btn"
               onClick={() => setLock16x9((v) => !v)}
             >
-              VIEW: {lock16x9 ? '16:9' : 'FIT'}
+              {lock16x9 ? '16:9' : 'FIT'}
             </button>
             <button
               id="btn-toggle-log"
               type="button"
-              className="comic-btn btn-dark"
+              className={`glass-btn ${showLog ? 'is-active' : ''}`}
               onClick={() => setShowLog((v) => !v)}
             >
               LOG ({combatLog.length})
@@ -705,74 +1024,145 @@ export const App: React.FC = () => {
             <button
               id="btn-toggle-debug"
               type="button"
-              className={`comic-btn ${showDebug ? 'btn-sun' : 'btn-dark'}`}
+              className={`glass-btn ${showDebug ? 'is-gold' : ''}`}
               onClick={() => setShowDebug((v) => !v)}
             >
-              PLAYTEST BAR
+              DEBUG
             </button>
             <button
               id="btn-rematch"
               type="button"
-              className="comic-btn btn-stamp"
+              className="glass-btn is-crimson"
               onClick={handleFullRematch}
             >
-              REMATCH / RESET
+              REMATCH
             </button>
           </div>
         </header>
 
-        {/* COLLAPSED SECTION 10 PLAYTEST / DEBUG BAR */}
+        {/* OPTIONAL PLAYTEST / DEBUG BAR */}
         {showDebug && (
           <section className="fdr-debug-bar" aria-label="Playtest Debug Controls">
-            <strong style={{ color: 'var(--accent-sun)' }}>D20 ROLL:</strong>
+            <span className="debug-label">D20:</span>
             {(['random', 'nat1', 'oops', 'solid', 'big', 'nat20'] as const).map((t) => (
               <button
                 key={t}
                 type="button"
-                className={`comic-btn ${forcedTier === t ? 'btn-sun' : 'btn-dark'}`}
+                className={`glass-btn btn-xs ${forcedTier === t ? 'is-gold' : ''}`}
                 onClick={() => setForcedTier(t)}
               >
                 {t.toUpperCase()}
               </button>
             ))}
-            <span style={{ color: 'var(--text-muted-dark)' }}>|</span>
-            <button type="button" className="comic-btn btn-sun" onClick={debugJumpToTurn3}>
-              JUMP T3 (HIGH NOON + 10 BLK)
+            <span className="debug-sep">|</span>
+            <button
+              type="button"
+              className="glass-btn btn-xs is-gold"
+              onClick={debugAdvanceSkyPhase}
+            >
+              STEP SKY
             </button>
-            <button type="button" className="comic-btn" onClick={() => debugDropLowHp('ally')}>
-              ALLY &lt;=40% (MANIC)
+            <button
+              type="button"
+              className="glass-btn btn-xs is-gold"
+              onClick={debugJumpToPeakCruelSun}
+            >
+              PEAK + CRUEL SUN
             </button>
-            <button type="button" className="comic-btn" onClick={() => debugDropLowHp('lili')}>
-              LILI &lt;=40% (CRASH-OUT)
+            <button
+              type="button"
+              className="glass-btn btn-xs"
+              onClick={debugToggleLiliComatose}
+            >
+              TOGGLE COMATOSE
             </button>
-            <button type="button" className="comic-btn" onClick={() => debugDropLowHp('tie')}>
-              &lt;=40% TIE MODAL
+            <button
+              type="button"
+              className="glass-btn btn-xs"
+              onClick={() => debugDropLowHp('ally')}
+            >
+              ALLY &le;40%
             </button>
-            <button type="button" className="comic-btn btn-heal" onClick={handleNextFightKeepCasts}>
-              NEXT FIGHT (KEEP CASTS)
+            <button
+              type="button"
+              className="glass-btn btn-xs"
+              onClick={() => debugDropLowHp('tie')}
+            >
+              TIE MODAL
+            </button>
+            <button
+              type="button"
+              className="glass-btn btn-xs is-emerald"
+              onClick={handleNextFightKeepCasts}
+            >
+              NEXT FIGHT
             </button>
           </section>
         )}
 
-        {/* QUARRY ARENA STAGE */}
+        {/* 16:9 2.5D QUARRY RIG COMBAT STAGE */}
         <section
-          className="fdr-arena"
+          className={`fdr-arena sky-${sky.currentPhase} ${
+            stageShake === 'heavy'
+              ? 'anim-stage-shake-heavy'
+              : stageShake === 'light'
+                ? 'anim-stage-shake-light'
+                : ''
+          }`}
           style={{ backgroundImage: `url(${COMIC_ASSETS.backdrop})` }}
         >
+          {/* DYNAMIC SKY / LIGHTING ATMOSPHERE OVERLAY */}
+          <div className={`sky-atmosphere-overlay sky-${sky.currentPhase}`} aria-hidden="true" />
+          <div className="stage-ground-vignette" aria-hidden="true" />
+
+          {/* TOP-CENTER HALF-CRESCENT SKY FORECAST WIDGET */}
+          <div
+            className={`sky-forecast-widget phase-${sky.currentPhase}`}
+            aria-label="Wonky Day/Night Sky Forecast"
+          >
+            <div className="sky-arc-wrap">
+              <HalfCrescentSkyArc phase={sky.currentPhase} />
+              <div className="sky-phase-readout">
+                <span className={`sky-phase-pill phase-${sky.currentPhase}`}>
+                  {SKY_PHASE_LABEL[sky.currentPhase]}
+                </span>
+                <span className={`sky-clue-pill clue-${sky.nextClue}`}>
+                  NEXT: {SKY_CLUE_LABEL[sky.nextClue]}
+                </span>
+              </div>
+            </div>
+            <div className="sky-history-row" title="6-turn Quarry Rig Sky Phase history">
+              {skyHistoryDots.map((dot, idx) => (
+                <span
+                  key={idx}
+                  className={`sky-dot ${dot.phase ? `phase-${dot.phase}` : 'is-empty'} ${
+                    dot.isCurrent ? 'is-current' : ''
+                  }`}
+                  title={
+                    dot.phase && dot.turn
+                      ? `Turn ${dot.turn}: ${SKY_PHASE_LABEL[dot.phase]}`
+                      : 'Uncharted turn'
+                  }
+                />
+              ))}
+            </div>
+            <div className="sky-flavor-line">{sky.nextClueText}</div>
+          </div>
+
+          {/* PULSING EXPOSED WARNING WHEN VANGUARD IS EMPTY */}
+          {vanguardEmpty && (
+            <div className="vanguard-exposed-banner" role="alert">
+              <ShatteredShieldIconSvg size={15} />
+              <span>EXPOSED — VANGUARD EMPTY! REARGUARD TAKES FRONT HITS</span>
+            </div>
+          )}
+
           {/* OVERHEAD D20 ROLL WIDGET */}
           {diceWidget && (
             <div className="d20-widget" key={diceWidget.seq}>
-              <D20DieSvg roll={diceWidget.roll} tier={diceWidget.tier} size={58} />
+              <D20DieSvg roll={diceWidget.roll} tier={diceWidget.tier} size={54} />
               <div className="d20-meta">
-                <span
-                  style={{
-                    fontFamily: 'var(--font-mono)',
-                    fontSize: '11px',
-                    color: 'var(--text-muted-dark)',
-                  }}
-                >
-                  {diceWidget.label}
-                </span>
+                <span className="d20-card-name">{diceWidget.label}</span>
                 <span className={`d20-tier-stamp tier-${diceWidget.tier}`}>
                   {TIER_BRACKET_LABEL[diceWidget.tier]}
                 </span>
@@ -780,9 +1170,12 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {/* FULL-WIDTH COMIC CUT-IN BANNER */}
+          {/* ANIME CUT-IN BANNER */}
           {cutscene && (
-            <div className={`cutscene-banner ${cutscene.isFail ? 'is-fail' : ''}`}>
+            <div
+              className={`cutscene-banner ${cutscene.isFail ? 'is-fail' : ''}`}
+              style={{ ['--cutscene-accent' as string]: cutscene.accent }}
+            >
               <img src={cutscene.portrait} alt="" className="cutscene-portrait" />
               <div className="cutscene-text-col">
                 <span className="cutscene-kicker">{cutscene.kicker}</span>
@@ -791,375 +1184,576 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {/* BOSS ZONE (TOP ~42%) */}
-          <div className="fdr-boss-zone">
-            <div
-              id="entity-foreman"
-              className={`fdr-boss-stage ${
-                isUnitValidPendingTarget(boss.id) ? 'targetable' : ''
-              } ${entityAnim[boss.id] ?? ''}`}
-              onClick={() => handleUnitClicked(boss)}
-              onDragOver={(e) => {
-                if (isUnitValidPendingTarget(boss.id)) e.preventDefault();
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                handleUnitClicked(boss);
-              }}
-            >
-              {floaters
-                .filter((f) => f.unitId === boss.id)
-                .map((f) => (
-                  <div key={f.id} className={`comic-floater floater-${f.tone}`}>
-                    {f.text}
-                  </div>
-                ))}
-              <img
-                src={SPRITE_BY_UNIT[boss.id]}
-                alt={boss.name}
-                className="fdr-boss-sprite standee-img"
-              />
-              <div className="fdr-floor-shadow" />
-            </div>
-
-            <div className="fdr-boss-hud">
-              <div className="fdr-boss-header">
-                <span className="fdr-boss-name">{boss.name}</span>
-                <span className="fdr-prov-tag">[140 HP PROVISIONAL]</span>
+          {/* MAIN 2.5D LEFT (PARTY) vs RIGHT (BOSS) COMBAT FIELD */}
+          <div className="stage-battlefield">
+            {/* LEFT SIDE: STAGGERED 5-SLOT PARTY FORMATION (FACING RIGHT) */}
+            <div className="party-formation-side">
+              <div className="row-lane-labels" aria-hidden="true">
+                <span className="row-lane-tag tag-rearguard">REARGUARD</span>
+                <span className={`row-lane-tag tag-vanguard ${vanguardEmpty ? 'is-empty-warn' : ''}`}>
+                  VANGUARD {vanguardEmpty ? '· EXPOSED' : ''}
+                </span>
               </div>
 
-              <div className="hp-bar-track">
-                <div
-                  className="hp-bar-fill"
-                  style={{ width: `${Math.max(0, (boss.hp / boss.maxHp) * 100)}%` }}
-                />
-                <div className="hp-bar-label">
-                  <span>
-                    {boss.hp} / {boss.maxHp} HP
-                  </span>
-                  {boss.block > 0 && <span>+{boss.block} BLK</span>}
-                </div>
-              </div>
-
-              {/* Boss Status Badges & Combo Tag Counter */}
-              <div className="status-row">
-                {boss.block > 0 && (
-                  <span className="status-badge is-block">
-                    <ShieldIconSvg size={12} /> BLK {boss.block}
-                  </span>
-                )}
-                {Object.entries(boss.statuses)
-                  .filter(([, v]) => v > 0)
-                  .map(([sid, stacks]) => {
-                    const meta = STATUS_META[sid];
+              <div className="staggered-grid">
+                {formationSlots.map(({ slotId, row, unit }) => {
+                  if (!unit) {
                     return (
-                      <span
-                        key={sid}
-                        className={`status-badge ${meta?.comboTag ? 'is-combo' : 'is-debuff'}`}
-                        title={meta ? `${meta.name}: ${meta.description}` : sid}
+                      <div
+                        key={slotId}
+                        className={`formation-slot slot-${slotId} row-${row} is-empty-slot`}
+                        aria-hidden="true"
                       >
-                        {meta?.shortCode ?? sid} {stacks}
-                      </span>
-                    );
-                  })}
-                {activeBossComboTags.length > 0 && (
-                  <span
-                    className="status-badge"
-                    style={{ backgroundColor: 'var(--bg-desk)', color: 'var(--accent-sun)' }}
-                    title="Active unique Combo Tags for Lili's +4/tag Detonation"
-                  >
-                    TAGS {activeBossComboTags.length}/4 (+{activeBossComboTags.length * 4})
-                  </span>
-                )}
-              </div>
-
-              {/* Boss Intent Telegraph Ticket */}
-              {bossIntentInfo && (
-                <div
-                  className={`intent-ticket ${bossIntentInfo.willStagger ? 'stagger-ready' : ''}`}
-                >
-                  <div className="intent-top">
-                    <span>NEXT: {bossIntentInfo.intent.name}</span>
-                    {bossIntentInfo.willStagger ? (
-                      <span style={{ color: 'var(--accent-stamp)' }}>WILL STAGGER (0 DMG)!</span>
-                    ) : bossIntentInfo.effDmg !== undefined ? (
-                      <span>
-                        {bossIntentInfo.effDmg !== bossIntentInfo.intent.telegraph.baseAmount
-                          ? `${bossIntentInfo.intent.telegraph.baseAmount} -> ${bossIntentInfo.effDmg} DMG`
-                          : `${bossIntentInfo.effDmg} DMG`}
-                      </span>
-                    ) : (
-                      <span>+10 BLK</span>
-                    )}
-                  </div>
-                  <div className="intent-sub">
-                    <span>{bossIntentInfo.intent.telegraph.label}</span>
-                    {bossIntentInfo.intent.id === 'intent.haymaker' && (
-                      <span>
-                        [MRK:{bossIntentInfo.hasMrk ? 'OK' : '--'} | SCR:
-                        {bossIntentInfo.hasScr ? 'OK' : '--'}]
-                      </span>
-                    )}
-                    {bossIntentInfo.intent.id === 'intent.rivet_slam' &&
-                      bossIntentInfo.lowestAlly && (
-                        <span>
-                          -&gt; {bossIntentInfo.lowestAlly.name.toUpperCase()}
-                          {bossIntentInfo.protector
-                            ? ` (GUARDED BY ${bossIntentInfo.protector.name.toUpperCase()})`
-                            : ''}
-                        </span>
-                      )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="boss-bark-bubble">{bossBark}</div>
-          </div>
-
-          {/* PARTY CRESCENT (BOTTOM ~58%) */}
-          <div className="fdr-party-crescent">
-            {crescentHeroes.map(({ unit, roleClass }) => {
-              const isSelected = activeHero.id === unit.id;
-              const isTargetable = isUnitValidPendingTarget(unit.id);
-              const isComatose = hasBlocksActionsAndCleanses(unit);
-              const sig = unit.pinnedSignature;
-              const sigCardDef = getActiveSignatureCardDef(unit);
-              const sigPlayCheck = canPlaySignature(gameState, unit.id);
-              const tempoStacks = unit.statuses['status.lullaby_tempo'] ?? 0;
-
-              // Can this hero shake Lili awake right now?
-              const canThisHeroShakeLili =
-                liliIsStandardDrowsy &&
-                unit.id !== liliUnit.id &&
-                unit.hp > 0 &&
-                !unit.ready &&
-                !isComatose;
-
-              return (
-                <div
-                  key={unit.id}
-                  id={`entity-${unit.id}`}
-                  className={`hero-slot ${roleClass} ${isSelected ? 'is-selected' : ''} ${
-                    isTargetable ? 'is-targetable' : ''
-                  } ${unit.hp <= 0 ? 'is-dead' : ''} ${entityAnim[unit.id] ?? ''}`}
-                  onClick={() => handleUnitClicked(unit)}
-                  onDragOver={(e) => {
-                    if (isTargetable) e.preventDefault();
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    handleUnitClicked(unit);
-                  }}
-                >
-                  <div className="hero-sprite-wrap">
-                    {floaters
-                      .filter((f) => f.unitId === unit.id)
-                      .map((f) => (
-                        <div key={f.id} className={`comic-floater floater-${f.tone}`}>
-                          {f.text}
+                        <div className="empty-slot-ring">
+                          <span>{slotId}</span>
                         </div>
-                      ))}
-                    <img
-                      src={SPRITE_BY_UNIT[unit.id]}
-                      alt={unit.name}
-                      className="hero-sprite standee-img"
-                    />
-                  </div>
+                      </div>
+                    );
+                  }
 
-                  <div className="hero-plate">
-                    <div className="hero-plate-top">
-                      <span className="hero-name">{unit.name}</span>
-                      <div className="energy-pips" title={`${unit.energy} Energy`}>
-                        {Array.from({ length: Math.max(unit.maxEnergy, unit.energy) }).map(
-                          (_, idx) => (
-                            <EnergyPipSvg
-                              key={idx}
-                              filled={idx < unit.energy}
-                              overcharged={idx >= 3}
-                              size={13}
-                            />
-                          )
+                  const theme = ROLE_THEMES[unit.id] ?? ROLE_THEMES['unit.mumei'];
+                  const isSelected = activeHero.id === unit.id;
+                  const isTargetable = isUnitValidPendingTarget(unit.id);
+                  const isComatose = hasBlocksActionsAndCleanses(unit);
+                  const isWideOpen = isUnitWideOpen(gameState, unit);
+                  const isDead = unit.hp <= 0;
+                  const moveCheck = canMoveRow(gameState, unit.id);
+                  const oppositeAllies = partyUnits.filter(
+                    (ally) => canSwapRow(gameState, unit.id, ally.id).ok
+                  );
+                  const snoreCheck = canUseSnore(gameState, unit.id);
+                  const sig = unit.pinnedSignature;
+                  const sigCardDef = getActiveSignatureCardDef(unit);
+                  const sigPlayCheck = canPlaySignature(gameState, unit.id);
+                  const tempoStacks = unit.statuses['status.lullaby_tempo'] ?? 0;
+
+                  const canThisHeroShakeLili =
+                    liliIsStandardDrowsy &&
+                    unit.id !== liliUnit.id &&
+                    unit.hp > 0 &&
+                    !unit.ready &&
+                    !isComatose;
+
+                  return (
+                    <div
+                      key={slotId}
+                      id={`entity-${unit.id}`}
+                      className={`formation-slot slot-${slotId} row-${row} ${theme.className} ${
+                        isSelected ? 'is-selected' : ''
+                      } ${isTargetable ? 'is-targetable' : ''} ${
+                        isWideOpen ? 'is-wide-open' : ''
+                      } ${isComatose ? 'is-comatose' : ''} ${isDead ? 'is-dead' : ''} ${
+                        entityAnim[unit.id] ?? ''
+                      }`}
+                      style={{
+                        ['--role-primary' as string]: theme.primary,
+                        ['--role-secondary' as string]: theme.secondary,
+                      }}
+                      onClick={() => handleUnitClicked(unit)}
+                      onDragOver={(e) => {
+                        if (isTargetable) e.preventDefault();
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        handleUnitClicked(unit);
+                      }}
+                    >
+                      {/* FLOATING COMBAT NUMBERS */}
+                      {floaters
+                        .filter((f) => f.unitId === unit.id)
+                        .map((f) => (
+                          <div key={f.id} className={`combat-floater floater-${f.tone}`}>
+                            {f.text}
+                          </div>
+                        ))}
+
+                      {/* GM WIDE OPEN (+50% DMG) WARNING BADGE */}
+                      {isWideOpen && (
+                        <div
+                          className="wide-open-badge"
+                          title="No living ally in Vanguard in front of GM: takes +50% DMG"
+                        >
+                          <ShatteredShieldIconSvg size={13} />
+                          <span>WIDE OPEN +50%</span>
+                        </div>
+                      )}
+
+                      {/* COMATOSE TRANSLUCENT SLEEP BUBBLE (+10 BLK) */}
+                      {isComatose && !isDead && (
+                        <div className="comatose-sleep-bubble" aria-label="Comatose Sleep Shield">
+                          <span className="sleep-zzz">Zzz</span>
+                          <span className="sleep-blk">+10 BLK</span>
+                        </div>
+                      )}
+
+                      {/* STANDEE ANCHORED AT FEET */}
+                      <div className="standee-stage">
+                        <div className="standee-ground-ring" />
+                        <img
+                          src={SPRITE_BY_UNIT[unit.id]}
+                          alt={unit.name}
+                          className="hero-standee-img"
+                        />
+                      </div>
+
+                      {/* COMPACT DARK-GLASS HERO PLATE */}
+                      <div className="hero-glass-plate">
+                        <div className="plate-header">
+                          <div className="plate-name-row">
+                            <span className="plate-name">{unit.name}</span>
+                            <span className={`row-chip row-${row}`}>
+                              {row === 'vanguard' ? 'FRONT' : 'REAR'}
+                            </span>
+                          </div>
+                          <div className="energy-pips" title={`${unit.energy} Energy`}>
+                            {Array.from({ length: Math.max(unit.maxEnergy, unit.energy) }).map(
+                              (_, idx) => (
+                                <EnergyPipSvg
+                                  key={idx}
+                                  filled={idx < unit.energy}
+                                  overcharged={idx >= 3}
+                                  accentColor={theme.primary}
+                                  size={12}
+                                />
+                              )
+                            )}
+                          </div>
+                        </div>
+
+                        {/* HP BAR */}
+                        <div className="hp-track">
+                          <div
+                            className={`hp-fill ${
+                              unit.hp <= Math.floor(unit.maxHp * 0.4) ? 'is-low' : ''
+                            }`}
+                            style={{
+                              width: `${Math.max(0, (unit.hp / unit.maxHp) * 100)}%`,
+                              backgroundColor:
+                                unit.hp <= Math.floor(unit.maxHp * 0.4)
+                                  ? 'var(--accent-crimson)'
+                                  : theme.primary,
+                            }}
+                          />
+                          <div className="hp-text">
+                            <span>
+                              {unit.hp}/{unit.maxHp}
+                            </span>
+                            {unit.block > 0 && (
+                              <span className="hp-blk-inline">
+                                <ShieldIconSvg size={10} /> {unit.block}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* COMPACT STATUS CHIPS */}
+                        <div className="status-chip-row">
+                          {unit.id === 'unit.lili' && (
+                            <span
+                              className={`status-chip ${tempoStacks >= 2 ? 'is-gold' : ''}`}
+                              title="Lullaby Tempo (3/3 triggers +1E & +4 BLK)"
+                            >
+                              TMP {tempoStacks}/3
+                            </span>
+                          )}
+                          {unit.armedReactions.map((r, i) => {
+                            const guarded = getUnit(gameState, r.protectedAllyId);
+                            return (
+                              <span key={i} className="status-chip is-block">
+                                GUARD:{guarded?.name.toUpperCase()}
+                              </span>
+                            );
+                          })}
+                          {Object.entries(unit.statuses)
+                            .filter(([sid, v]) => v > 0 && sid !== 'status.lullaby_tempo')
+                            .map(([sid, stacks]) => {
+                              const meta = STATUS_META[sid];
+                              return (
+                                <span
+                                  key={sid}
+                                  className={`status-chip ${
+                                    meta?.isDebuff ? 'is-debuff' : 'is-buff'
+                                  }`}
+                                  title={meta ? `${meta.name}: ${meta.description}` : sid}
+                                >
+                                  {meta?.shortCode ?? sid}
+                                  {stacks > 1 ? ` ${stacks}` : ''}
+                                </span>
+                              );
+                            })}
+                        </div>
+
+                        {/* ONE-TAP v0.2 CONTROLS: 0E MOVE / SWAP, 0E SNORE, 0E SHAKE, SIG */}
+                        {!isDead && (
+                          <div
+                            className="hero-action-strip"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {/* 0E MOVE ROW */}
+                            <button
+                              type="button"
+                              className="mini-ctrl-btn"
+                              disabled={!moveCheck.ok}
+                              title={
+                                moveCheck.ok
+                                  ? `0E Move to ${row === 'vanguard' ? 'Rearguard' : 'Vanguard'}`
+                                  : moveCheck.reason
+                              }
+                              onClick={() =>
+                                dispatchIntent({ type: 'MOVE_ROW', unitId: unit.id })
+                              }
+                            >
+                              0E {row === 'vanguard' ? '← REAR' : 'FRONT →'}
+                            </button>
+
+                            {/* 0E SWAP ROW */}
+                            {oppositeAllies.length > 0 && (
+                              <button
+                                type="button"
+                                className={`mini-ctrl-btn ${
+                                  pendingAction?.kind === 'swap' &&
+                                  pendingAction.actorId === unit.id
+                                    ? 'is-selected'
+                                    : ''
+                                }`}
+                                title={
+                                  oppositeAllies.length === 1
+                                    ? `0E Swap rows with ${oppositeAllies[0].name}`
+                                    : '0E Swap rows with an opposite-row ally'
+                                }
+                                onClick={(e) => handleSwapTrigger(unit, e)}
+                              >
+                                ⇄ {oppositeAllies.length === 1 ? oppositeAllies[0].name : 'SWAP'}
+                              </button>
+                            )}
+
+                            {/* 0E SNORE (COMATOSE LILI) */}
+                            {isComatose && (
+                              <button
+                                type="button"
+                                className="mini-ctrl-btn is-snore"
+                                disabled={!snoreCheck.ok}
+                                title={
+                                  snoreCheck.ok
+                                    ? '0E SNORE: 4 DMG enemies, 2 DMG teammates (1/turn)'
+                                    : snoreCheck.reason
+                                }
+                                onClick={() =>
+                                  dispatchIntent({ type: 'SNORE', actorId: unit.id })
+                                }
+                              >
+                                0E SNORE
+                              </button>
+                            )}
+
+                            {/* 0E SHAKE AWAKE (DROWSY LILI) */}
+                            {canThisHeroShakeLili && (
+                              <button
+                                type="button"
+                                className="mini-ctrl-btn is-gold"
+                                onClick={() =>
+                                  dispatchIntent({
+                                    type: 'SHAKE_AWAKE',
+                                    actorId: unit.id,
+                                    targetId: liliUnit.id,
+                                  })
+                                }
+                              >
+                                0E SHAKE
+                              </button>
+                            )}
+
+                            {/* SIGNATURE */}
+                            {sig && (
+                              <button
+                                type="button"
+                                className={`mini-ctrl-btn is-sig ${
+                                  sigPlayCheck.ok ? 'is-ready' : ''
+                                } ${
+                                  pendingAction?.kind === 'signature' &&
+                                  pendingAction.actorId === unit.id
+                                    ? 'is-selected'
+                                    : ''
+                                }`}
+                                disabled={!sigPlayCheck.ok}
+                                title={
+                                  sigCardDef
+                                    ? `${sigCardDef.name} (${sigCardDef.cost}E): ${sigCardDef.summary}`
+                                    : sigPlayCheck.reason
+                                }
+                                onClick={(e) => handleSignatureClick(unit, e)}
+                              >
+                                {sig.cooldown > 0
+                                  ? `SIG ${sig.cooldown}T`
+                                  : sigCardDef
+                                    ? `★ ${sigCardDef.cost}E`
+                                    : 'SIG'}
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>
+                  );
+                })}
+              </div>
+            </div>
 
-                    {/* HP Bar */}
-                    <div className="hp-bar-track" style={{ height: '17px' }}>
-                      <div
-                        className={`hp-bar-fill ally-hp ${
-                          unit.hp <= Math.floor(unit.maxHp * 0.4) ? 'low-hp' : ''
-                        }`}
-                        style={{ width: `${Math.max(0, (unit.hp / unit.maxHp) * 100)}%` }}
-                      />
-                      <div className="hp-bar-label">
-                        <span>
-                          {unit.hp}/{unit.maxHp}
-                        </span>
-                        <span>{unit.energy}E</span>
-                      </div>
-                    </div>
+            {/* RIGHT SIDE: TOWERING FOREMAN BOSS + D&D 3-SLOT TELEGRAPH BAR */}
+            <div className="boss-stage-side">
+              {/* FOREMAN D&D 3-SLOT TELEGRAPH BAR (ABOVE BOSS) */}
+              <div className="boss-hud-panel">
+                <div className="boss-title-row">
+                  <span className="boss-name">{boss.name}</span>
+                  <span className="boss-subtitle">{boss.subtitle}</span>
+                </div>
 
-                    {/* Status & Block Badges */}
-                    <div className="status-row">
-                      {unit.block > 0 && (
-                        <span className="status-badge is-block">
-                          <ShieldIconSvg size={11} /> BLK {unit.block}
-                        </span>
-                      )}
-                      {unit.id === 'unit.lili' && (
-                        <span
-                          className={`status-badge ${tempoStacks >= 2 ? 'is-combo' : ''}`}
-                          title="Lullaby Tempo: At 3/3 on turn start, consumes 3 for +1E & +4 BLK to Lili & lowest-HP ally"
-                        >
-                          TMP {tempoStacks}/3
-                        </span>
-                      )}
-                      {unit.armedReactions.map((r, i) => {
-                        const guarded = getUnit(gameState, r.protectedAllyId);
-                        return (
-                          <span key={i} className="status-badge is-block">
-                            GUARD:{guarded?.name.toUpperCase()}
-                          </span>
-                        );
-                      })}
-                      {unit.pendingTerrified && (
-                        <span
-                          className="status-badge is-debuff"
-                          title="Terrified queued for next turn (-2 DMG per attack hit)"
-                        >
-                          NEXT:TRR
-                        </span>
-                      )}
-                      {(unit.nextTurnBonusEnergy ?? 0) > 0 && (
-                        <span className="status-badge is-buff">
-                          +{unit.nextTurnBonusEnergy}E NEXT
-                        </span>
-                      )}
-                      {Object.entries(unit.statuses)
-                        .filter(([sid, v]) => v > 0 && sid !== 'status.lullaby_tempo')
-                        .map(([sid, stacks]) => {
-                          const meta = STATUS_META[sid];
-                          return (
-                            <span
-                              key={sid}
-                              className={`status-badge ${
-                                meta?.isDebuff ? 'is-debuff' : 'is-buff'
-                              }`}
-                              title={meta ? `${meta.name}: ${meta.description}` : sid}
-                            >
-                              {meta?.shortCode ?? sid}
-                              {stacks > 1 ? ` ${stacks}` : ''}
-                            </span>
-                          );
-                        })}
-                    </div>
-
-                    {/* Pinned Signature / 0E Shake Awake / Ready Controls */}
-                    <div className="hero-special-row" onClick={(e) => e.stopPropagation()}>
-                      {sig && (
-                        <button
-                          type="button"
-                          className={`sig-btn ${sigPlayCheck.ok ? 'sig-ready' : ''} ${
-                            pendingAction?.kind === 'signature' &&
-                            pendingAction.actorId === unit.id
-                              ? 'sig-selected'
-                              : ''
-                          }`}
-                          disabled={!sigPlayCheck.ok}
-                          onClick={(e) => handleSignatureClick(unit, e)}
-                          title={
-                            sigCardDef
-                              ? `${sigCardDef.name} (${sigCardDef.cost}E): ${sigCardDef.summary}`
-                              : sigPlayCheck.reason
-                          }
-                        >
-                          {sig.cooldown > 0
-                            ? `SIG: ${sig.cooldown}T CD`
-                            : sigCardDef
-                              ? `${sigCardDef.name} [${sigCardDef.cost}E]`
-                              : 'SIG: LOCKED'}
-                        </button>
-                      )}
-
-                      {canThisHeroShakeLili && (
-                        <button
-                          type="button"
-                          className="comic-btn btn-sun"
-                          style={{ padding: '2px 6px', fontSize: '11px' }}
-                          onClick={() =>
-                            dispatchIntent({
-                              type: 'SHAKE_AWAKE',
-                              actorId: unit.id,
-                              targetId: liliUnit.id,
-                            })
-                          }
-                        >
-                          0E SHAKE LILI
-                        </button>
-                      )}
-
-                      {unit.hp > 0 && (
-                        <button
-                          type="button"
-                          className={`comic-btn ${unit.ready ? 'btn-heal' : 'btn-dark'}`}
-                          style={{ padding: '2px 6px', fontSize: '11px' }}
-                          onClick={() =>
-                            dispatchIntent({
-                              type: 'SET_READY',
-                              unitId: unit.id,
-                              ready: !unit.ready,
-                            })
-                          }
-                        >
-                          {unit.ready ? 'READY [OK]' : 'READY?'}
-                        </button>
-                      )}
-                    </div>
+                {/* BOSS HP BAR */}
+                <div className="hp-track boss-hp-track">
+                  <div
+                    className="hp-fill boss-hp-fill"
+                    style={{ width: `${Math.max(0, (boss.hp / boss.maxHp) * 100)}%` }}
+                  />
+                  <div className="hp-text">
+                    <span>
+                      {boss.hp} / {boss.maxHp} HP
+                    </span>
+                    {boss.block > 0 && (
+                      <span className="hp-blk-inline">
+                        <ShieldIconSvg size={11} /> +{boss.block} BLK
+                      </span>
+                    )}
                   </div>
                 </div>
-              );
-            })}
+
+                {/* BOSS STATUSES & COMBO TAGS */}
+                <div className="status-chip-row">
+                  {bossTelegraph.stokedBonus > 0 && (
+                    <span className="status-chip is-furnace">
+                      STOKED +{bossTelegraph.stokedBonus} DMG
+                    </span>
+                  )}
+                  {Object.entries(boss.statuses)
+                    .filter(([, v]) => v > 0)
+                    .map(([sid, stacks]) => {
+                      const meta = STATUS_META[sid];
+                      return (
+                        <span
+                          key={sid}
+                          className={`status-chip ${meta?.comboTag ? 'is-gold' : 'is-debuff'}`}
+                          title={meta ? `${meta.name}: ${meta.description}` : sid}
+                        >
+                          {meta?.shortCode ?? sid} {stacks}
+                        </span>
+                      );
+                    })}
+                  {activeBossComboTags.length > 0 && (
+                    <span
+                      className="status-chip is-cyan"
+                      title="Active unique Combo Tags for Lili's +4/tag Detonation"
+                    >
+                      TAGS {activeBossComboTags.length}/4 (+{activeBossComboTags.length * 4})
+                    </span>
+                  )}
+                </div>
+
+                {/* 3-SLOT D&D ECONOMY TELEGRAPH BAR: ACTION | BONUS | REACTION */}
+                <div className="dnd-telegraph-grid">
+                  {/* SLOT 1: ACTION */}
+                  {bossTelegraph.action && (
+                    <div
+                      className={`dnd-slot slot-action ${
+                        bossTelegraph.willStagger ? 'is-staggered-ready' : ''
+                      }`}
+                    >
+                      <div className="dnd-slot-head">
+                        <span className="dnd-slot-label">
+                          <ActionDiamondIconSvg size={14} /> ACTION
+                        </span>
+                        <span
+                          className={`row-target-pill tone-${
+                            getRowTargetPill(bossTelegraph.action.rowTarget).tone
+                          }`}
+                        >
+                          {getRowTargetPill(bossTelegraph.action.rowTarget).label}
+                        </span>
+                      </div>
+                      <div className="dnd-slot-main">
+                        <span className="intent-name">{bossTelegraph.action.name}</span>
+                        {bossTelegraph.willStagger ? (
+                          <span className="stagger-alert">STAGGER! 0 DMG</span>
+                        ) : bossTelegraph.effDmg !== undefined ? (
+                          <span className="intent-dmg">
+                            {bossTelegraph.effDmg !== bossTelegraph.action.telegraph.baseAmount
+                              ? `${bossTelegraph.action.telegraph.baseAmount}→${bossTelegraph.effDmg}`
+                              : bossTelegraph.effDmg}{' '}
+                            DMG
+                          </span>
+                        ) : null}
+                      </div>
+                      {bossTelegraph.action.interruptIf && (
+                        <div className="dnd-slot-sub">
+                          <span className={bossTelegraph.hasMrk ? 'tag-lit' : ''}>
+                            MRK {bossTelegraph.hasMrk ? '✓' : '○'}
+                          </span>
+                          <span className={bossTelegraph.hasScr ? 'tag-lit' : ''}>
+                            SCR {bossTelegraph.hasScr ? '✓' : '○'}
+                          </span>
+                        </div>
+                      )}
+                      {bossTelegraph.singleTargetPreview && (
+                        <div className="dnd-slot-sub">
+                          <span>
+                            LOCKED ON: {bossTelegraph.singleTargetPreview.name.toUpperCase()}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* SLOT 2: BONUS ACTION */}
+                  {bossTelegraph.bonus && (
+                    <div className="dnd-slot slot-bonus">
+                      <div className="dnd-slot-head">
+                        <span className="dnd-slot-label">
+                          <BonusActionIconSvg size={13} /> BONUS
+                        </span>
+                      </div>
+                      <div className="dnd-slot-main">
+                        <span className="bonus-pill">
+                          {getBonusShortLabel(bossTelegraph.bonus.id, bossTelegraph.bonus.name)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* SLOT 3: REACTION ([RXN READY] + 0/3 HIT PIPS) */}
+                  {bossTelegraph.reaction && (
+                    <div
+                      className={`dnd-slot slot-reaction ${
+                        bossTelegraph.reactionArmed ? 'is-armed' : 'is-spent'
+                      }`}
+                      title={bossTelegraph.reaction.label}
+                    >
+                      <div className="dnd-slot-head">
+                        <span className="dnd-slot-label">
+                          <ReactionHexIconSvg armed={bossTelegraph.reactionArmed} size={15} />
+                          {bossTelegraph.reactionArmed ? '[RXN READY]' : '[RXN SPENT]'}
+                        </span>
+                      </div>
+                      <div className="rxn-pip-row">
+                        <div className="rxn-pips">
+                          {Array.from({ length: bossTelegraph.reactionThreshold }).map((_, i) => (
+                            <span
+                              key={i}
+                              className={`rxn-pip ${
+                                i < bossTelegraph.reactionHits ? 'is-filled' : ''
+                              }`}
+                            />
+                          ))}
+                        </div>
+                        <span className="rxn-counter">
+                          {bossTelegraph.reactionHits}/{bossTelegraph.reactionThreshold} HITS
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* TOWERING FOREMAN STANDEE (FACING LEFT) */}
+              <div
+                id="entity-foreman"
+                className={`boss-standee-wrap ${
+                  isUnitValidPendingTarget(boss.id) ? 'is-targetable' : ''
+                } ${boss.hp <= 0 ? 'is-dead' : ''} ${entityAnim[boss.id] ?? ''}`}
+                onClick={() => handleUnitClicked(boss)}
+                onDragOver={(e) => {
+                  if (isUnitValidPendingTarget(boss.id)) e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  handleUnitClicked(boss);
+                }}
+              >
+                <div className="boss-bark-pill">{bossBark}</div>
+
+                {floaters
+                  .filter((f) => f.unitId === boss.id)
+                  .map((f) => (
+                    <div key={f.id} className={`combat-floater floater-${f.tone}`}>
+                      {f.text}
+                    </div>
+                  ))}
+
+                <div className="boss-ground-ring" />
+                <img
+                  src={SPRITE_BY_UNIT[boss.id]}
+                  alt={boss.name}
+                  className="boss-standee-img"
+                />
+              </div>
+            </div>
           </div>
         </section>
 
-        {/* ACTIVE HERO HAND TRAY */}
-        <section className="fdr-hand-dock" aria-label="Active Hero Hand Tray">
-          <div className="fdr-hand-header">
+        {/* BOTTOM HOYOVERSE DARK-GLASS HAND DOCK */}
+        <section
+          className={`fdr-hand-dock ${activeHeroTheme.className}`}
+          style={{
+            ['--active-accent' as string]: activeHeroTheme.primary,
+            ['--active-secondary' as string]: activeHeroTheme.secondary,
+          }}
+          aria-label="Active Hero Hand Tray"
+        >
+          <div className="hand-dock-header">
+            {/* HERO BUST TABS (Reusing standees cropped to upper torso/face) */}
             <div className="hero-tabs">
-              {gameState.units
-                .filter((u) => u.faction === 'party')
-                .map((u) => (
+              {partyUnits.map((u) => {
+                const t = ROLE_THEMES[u.id] ?? ROLE_THEMES['unit.mumei'];
+                const uRow = getUnitRow(u);
+                const uWideOpen = isUnitWideOpen(gameState, u);
+                return (
                   <button
                     key={u.id}
                     id={`tab-${u.id}`}
                     type="button"
-                    className={`hero-tab ${activeHero.id === u.id ? 'active' : ''} ${
-                      u.ready ? 'is-ready-tab' : ''
-                    }`}
+                    className={`hero-tab ${activeHero.id === u.id ? 'is-active' : ''} ${
+                      u.ready ? 'is-ready' : ''
+                    } ${uWideOpen ? 'is-wide-open' : ''}`}
+                    style={{
+                      ['--tab-accent' as string]: t.primary,
+                      ['--tab-secondary' as string]: t.secondary,
+                    }}
                     onClick={() => {
                       setPendingAction(null);
                       setSelectedHeroId(u.id);
                     }}
                   >
-                    <span>{u.name}</span>
-                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
-                      {u.hp <= 0 ? 'KO' : `${u.energy}E | ${u.hand.length}C`}
-                      {u.ready ? ' [RDY]' : ''}
+                    <span className="hero-tab-bust">
+                      <img src={SPRITE_BY_UNIT[u.id]} alt="" />
+                    </span>
+                    <span className="hero-tab-meta">
+                      <span className="hero-tab-name">
+                        {u.name}
+                        <span className={`tab-row-dot row-${uRow}`}>
+                          {uRow === 'vanguard' ? 'F' : 'R'}
+                        </span>
+                      </span>
+                      <span className="hero-tab-stats">
+                        {u.hp <= 0 ? 'KO' : `${u.energy}E · ${u.hand.length}C`}
+                        {u.ready ? ' · RDY' : ''}
+                      </span>
                     </span>
                   </button>
-                ))}
+                );
+              })}
             </div>
 
-            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
-              <span
-                style={{
-                  fontFamily: 'var(--font-mono)',
-                  fontSize: '11px',
-                  color: 'var(--text-muted-dark)',
-                }}
-              >
-                DRAW:{activeHero.drawPile.length} | DISC:{activeHero.discardPile.length} | EXH:
+            {/* DECK PILES + ACTIVE HERO QUICK ACTIONS + END TURN */}
+            <div className="hand-dock-controls">
+              <span className="pile-counts">
+                DRAW {activeHero.drawPile.length} · DISC {activeHero.discardPile.length} · EXH{' '}
                 {activeHero.exhaustPile.length}
               </span>
 
@@ -1171,7 +1765,7 @@ export const App: React.FC = () => {
                   <button
                     id="btn-tray-shake-awake"
                     type="button"
-                    className="comic-btn btn-sun"
+                    className="glass-btn is-gold"
                     onClick={() =>
                       dispatchIntent({
                         type: 'SHAKE_AWAKE',
@@ -1184,20 +1778,26 @@ export const App: React.FC = () => {
                   </button>
                 )}
 
-              {hasBlocksActionsAndCleanses(liliUnit) && activeHero.id !== liliUnit.id && (
-                <span
-                  className="status-badge is-debuff"
-                  title="Comatose cannot be dispelled or shaken awake until wake roll"
-                >
-                  LILI COMATOSE [SHAKE LOCKED]
-                </span>
-              )}
+              {activeHero.id === 'unit.lili' &&
+                hasBlocksActionsAndCleanses(activeHero) &&
+                canUseSnore(gameState, activeHero.id).ok && (
+                  <button
+                    id="btn-tray-snore"
+                    type="button"
+                    className="glass-btn is-violet"
+                    onClick={() =>
+                      dispatchIntent({ type: 'SNORE', actorId: activeHero.id })
+                    }
+                  >
+                    0E SNORE (4 ENEMY / 2 TEAM)
+                  </button>
+                )}
 
               {activeHero.hp > 0 && (
                 <button
                   id="btn-active-ready"
                   type="button"
-                  className={`comic-btn ${activeHero.ready ? 'btn-heal' : ''}`}
+                  className={`glass-btn ${activeHero.ready ? 'is-emerald' : ''}`}
                   onClick={() =>
                     dispatchIntent({
                       type: 'SET_READY',
@@ -1206,45 +1806,46 @@ export const App: React.FC = () => {
                     })
                   }
                 >
-                  {activeHero.ready ? `${activeHero.name}: UNREADY` : `MARK ${activeHero.name} READY`}
+                  {activeHero.ready ? `${activeHero.name}: READY ✓` : `READY ${activeHero.name}`}
                 </button>
               )}
 
               <button
                 id="btn-end-party-turn"
                 type="button"
-                className="comic-btn btn-stamp"
+                className="glass-btn is-crimson end-turn-btn"
                 disabled={gameState.outcome !== 'ongoing'}
                 onClick={handleEndPartyTurn}
               >
-                END TURN (ALL READY)
+                END TURN
               </button>
             </div>
           </div>
 
-          {/* TARGETING BAR (with 1-tap target buttons for effortless phone play!) */}
+          {/* TARGETING / SWAP BANNER */}
           {pendingAction && (
             <div className="targeting-banner">
               <span>
-                SELECT TARGET FOR {pendingAction.def.name} ({pendingAction.def.cost}E) — TAP IN
-                ARENA OR PICK:
+                {pendingAction.kind === 'swap'
+                  ? `SELECT OPPOSITE-ROW ALLY TO SWAP WITH ${getUnit(gameState, pendingAction.actorId)?.name.toUpperCase()} (0E):`
+                  : `SELECT TARGET FOR ${pendingAction.def.name.toUpperCase()} (${pendingAction.def.cost}E):`}
               </span>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+              <div className="targeting-buttons">
                 {gameState.units
                   .filter((u) => isUnitValidPendingTarget(u.id))
                   .map((u) => (
                     <button
                       key={u.id}
                       type="button"
-                      className="comic-btn btn-dark"
+                      className="glass-btn btn-xs is-gold"
                       onClick={() => handleUnitClicked(u)}
                     >
-                      TARGET: {u.name}
+                      {pendingAction.kind === 'swap' ? `⇄ ${u.name}` : `TARGET ${u.name}`}
                     </button>
                   ))}
                 <button
                   type="button"
-                  className="comic-btn"
+                  className="glass-btn btn-xs"
                   onClick={() => setPendingAction(null)}
                 >
                   CANCEL
@@ -1253,60 +1854,42 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {/* STABLE-HEIGHT CARD TIER INSPECTOR STRIP (zero hover layout shift!) */}
-          <div
-            style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              alignItems: 'center',
-              gap: '4px 10px',
-              minHeight: '23px',
-              padding: '3px 8px',
-              backgroundColor: 'var(--bg-desk)',
-              border: 'var(--border-thin)',
-              fontFamily: 'var(--font-mono)',
-              fontSize: '11px',
-            }}
-          >
+          {/* STABLE-HEIGHT D20 TIER INSPECTOR STRIP */}
+          <div className="d20-inspector-strip">
             {inspectedCard && inspectedCard.tierSummaries ? (
               <>
-                <strong style={{ color: 'var(--accent-sun)' }}>
-                  {inspectedCard.name.toUpperCase()} D20:
+                <strong className="inspector-card-title">
+                  {inspectedCard.name.toUpperCase()} · D20
                 </strong>
-                <span>[1] {inspectedCard.tierSummaries.nat1}</span>
-                <span>[2-6] {inspectedCard.tierSummaries.oops}</span>
-                <span>[7-14] {inspectedCard.tierSummaries.solid}</span>
-                <span>[15-19] {inspectedCard.tierSummaries.big}</span>
-                <span>[20] {inspectedCard.tierSummaries.nat20}</span>
+                <span className="tier-chip t-nat1">[1] {inspectedCard.tierSummaries.nat1}</span>
+                <span className="tier-chip t-oops">[2-6] {inspectedCard.tierSummaries.oops}</span>
+                <span className="tier-chip t-solid">[7-14] {inspectedCard.tierSummaries.solid}</span>
+                <span className="tier-chip t-big">[15-19] {inspectedCard.tierSummaries.big}</span>
+                <span className="tier-chip t-nat20">[20] {inspectedCard.tierSummaries.nat20}</span>
               </>
             ) : inspectedCard ? (
               <>
-                <strong style={{ color: 'var(--accent-sun)' }}>
-                  {inspectedCard.name.toUpperCase()} (FIXED):
+                <strong className="inspector-card-title">
+                  {inspectedCard.name.toUpperCase()} · FIXED
                 </strong>
-                <span>{inspectedCard.summary}</span>
+                <span className="tier-chip">{inspectedCard.summary}</span>
               </>
             ) : (
-              <span style={{ color: 'var(--text-muted-dark)' }}>
-                HOVER OR TAP ANY CARD TO INSPECT EXACT D20 TIER BRACKETS (1 | 2-6 | 7-14 | 15-19 | 20)
+              <span className="inspector-placeholder">
+                HOVER OR TAP ANY CARD TO INSPECT EXACT D20 TIERS (1 · 2-6 · 7-14 · 15-19 · 20)
               </span>
             )}
           </div>
 
-          {/* PARCHMENT HAND CARDS */}
+          {/* HOYOVERSE DARK-GLASS CARDS RAIL */}
           <div className="fdr-cards-rail">
             {activeHero.hand.length === 0 ? (
-              <div
-                style={{
-                  margin: 'auto',
-                  fontFamily: 'var(--font-mono)',
-                  fontSize: '13px',
-                  color: 'var(--text-muted-dark)',
-                }}
-              >
+              <div className="empty-hand-msg">
                 {activeHero.hp <= 0
                   ? `${activeHero.name} is knocked out.`
-                  : 'No cards left in hand — toggle READY or switch hero!'}
+                  : hasBlocksActionsAndCleanses(activeHero)
+                    ? `${activeHero.name} is Comatose (+10 BLK) — cast 0E SNORE or end turn.`
+                    : 'No cards left in hand — switch hero or press END TURN.'}
               </div>
             ) : (
               activeHero.hand.map((inst) => {
@@ -1316,9 +1899,8 @@ export const App: React.FC = () => {
                 const isSelected =
                   pendingAction?.kind === 'card' && pendingAction.cardUid === inst.uid;
                 const isFlaw = def.type === 'flaw';
-                const lockedHighNoon =
-                  def.highNoonOnly !== undefined &&
-                  !isHighNoonTurn(gameState.turn, def.highNoonOnly);
+                const isPeakCard = def.skyPhaseOnly === 'peak';
+                const peakUnlocked = isPeakCard && isPeakSky;
 
                 const shortType =
                   def.type === 'attack'
@@ -1338,57 +1920,78 @@ export const App: React.FC = () => {
                     draggable={playCheck.ok}
                     onDragStart={() => {
                       setInspectedCard(def);
-                      if (playCheck.ok) {
-                        if (
-                          def.targetRule === 'enemy' ||
+                      if (
+                        playCheck.ok &&
+                        (def.targetRule === 'enemy' ||
                           def.targetRule === 'ally' ||
-                          def.targetRule === 'other_ally'
-                        ) {
-                          setPendingAction({
-                            kind: 'card',
-                            actorId: activeHero.id,
-                            cardUid: inst.uid,
-                            def,
-                          });
-                        }
+                          def.targetRule === 'other_ally')
+                      ) {
+                        setPendingAction({
+                          kind: 'card',
+                          actorId: activeHero.id,
+                          cardUid: inst.uid,
+                          def,
+                        });
                       }
                     }}
                     onMouseEnter={() => setInspectedCard(def)}
                     onClick={() => handleCardClick(activeHero, inst.uid, def)}
-                    className={`parchment-card ${isFlaw ? 'card-flaw' : ''} ${
-                      !playCheck.ok ? 'card-disabled' : ''
-                    } ${isSelected ? 'card-selected' : ''}`}
+                    className={`hoyo-card ${isFlaw ? 'is-flaw' : ''} ${
+                      isPeakCard ? (peakUnlocked ? 'is-peak-unlocked' : 'is-peak-locked') : ''
+                    } ${!playCheck.ok ? 'is-disabled' : ''} ${
+                      isSelected ? 'is-selected' : ''
+                    }`}
+                    style={{
+                      ['--card-accent' as string]: isPeakCard
+                        ? '#ffb703'
+                        : activeHeroTheme.primary,
+                    }}
                   >
-                    <div className="card-top-row">
+                    <div className="card-top-bar">
                       <span
-                        className={`card-cost-stamp ${
-                          activeHero.energy < def.cost ? 'unaffordable' : ''
+                        className={`card-energy-gem ${
+                          activeHero.energy < def.cost ? 'is-unaffordable' : ''
                         }`}
                       >
-                        {isFlaw ? '--' : `${def.cost}E`}
+                        {isFlaw ? '!' : `${def.cost}E`}
                       </span>
                       <span className="card-title" title={def.name}>
                         {def.name}
                       </span>
-                      <span className={`card-type-pill type-${def.type}`}>{shortType}</span>
+                      <span className={`card-type-tag type-${def.type}`}>{shortType}</span>
                     </div>
 
-                    <CardArtMedallion cardId={def.id} type={def.type} />
+                    <CardArtMedallion
+                      cardId={def.id}
+                      type={def.type}
+                      accentColor={isPeakCard ? '#ffb703' : activeHeroTheme.primary}
+                    />
 
-                    {lockedHighNoon && (
-                      <div className="card-lock-pill">HIGH NOON ONLY (T3/T8)</div>
+                    {/* MOLTEN-GOLD PEAK / RETAIN SEAL ON CRUEL SUN */}
+                    {isPeakCard && (
+                      <div
+                        className={`peak-lock-seal ${
+                          peakUnlocked ? 'is-unlocked' : 'is-locked'
+                        }`}
+                      >
+                        <PeakSealIconSvg unlocked={peakUnlocked} size={13} />
+                        <span>
+                          {peakUnlocked ? 'PEAK UNLOCKED · RETAIN' : 'PEAK ONLY · RETAIN'}
+                        </span>
+                      </div>
                     )}
-                    {isFlaw && <div className="card-lock-pill">AUTO-FIRES 3 DMG EOT</div>}
+
+                    {isFlaw && <div className="flaw-warning-strip">AUTO-FIRES 3 DMG EOT</div>}
 
                     <div className="card-summary">{def.summary}</div>
 
-                    <div className="card-tags-footer">
+                    <div className="card-footer-strip">
                       <span>
-                        {def.resolution.kind === 'd20' ? 'D20 ROLL' : 'FIXED'} //{' '}
+                        {def.resolution.kind === 'd20' ? 'D20' : 'FIXED'} ·{' '}
                         {def.targetRule.replace(/_/g, ' ').toUpperCase()}
                       </span>
-                      <span>
-                        {def.retain ? 'RETAIN ' : ''}
+                      <span className="card-keywords">
+                        {def.retain && !isPeakCard ? 'RETAIN ' : ''}
                         {def.exhaust ? 'EXH' : ''}
                       </span>
                     </div>
@@ -1402,9 +2005,23 @@ export const App: React.FC = () => {
         {/* OPTIONAL COMBAT LOG DRAWER */}
         {showLog && (
           <aside className="fdr-log-drawer" aria-label="Combat Log">
-            {combatLog.map((line, idx) => (
-              <div key={idx}>{line}</div>
-            ))}
+            <div className="log-drawer-head">
+              <span>COMBAT LOG</span>
+              <button
+                type="button"
+                className="glass-btn btn-xs"
+                onClick={() => setShowLog(false)}
+              >
+                CLOSE
+              </button>
+            </div>
+            <div className="log-drawer-body">
+              {combatLog.map((line, idx) => (
+                <div key={idx} className="log-line">
+                  {line}
+                </div>
+              ))}
+            </div>
           </aside>
         )}
 
@@ -1412,48 +2029,22 @@ export const App: React.FC = () => {
         {gameState.pendingSignatureChoice && (
           <div className="fdr-modal-backdrop" role="dialog" aria-modal="true">
             <div className="fdr-modal-box">
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                <img
-                  src={COMIC_ASSETS.lili}
-                  alt="Lili"
-                  style={{
-                    height: '68px',
-                    width: '68px',
-                    objectFit: 'cover',
-                    objectPosition: 'top center',
-                    border: 'var(--border-thin)',
-                    backgroundColor: 'var(--surface-panel)',
-                  }}
-                />
+              <div className="modal-header-row">
+                <img src={COMIC_ASSETS.lili} alt="Lili" className="modal-bust" />
                 <div>
-                  <div
-                    style={{
-                      fontFamily: 'var(--font-mono)',
-                      fontSize: '12px',
-                      color: 'var(--accent-flaw)',
-                      fontWeight: 700,
-                    }}
-                  >
+                  <div className="modal-kicker">
                     {gameState.pendingSignatureChoice.reason === 'tie'
-                      ? 'SIMULTANEOUS <=40% HP TIE!'
-                      : 'TURN 3 NATURAL SIGNATURE UNLOCK!'}
+                      ? 'SIMULTANEOUS ≤40% HP TIE'
+                      : 'TURN 3 NATURAL SIGNATURE UNLOCK'}
                   </div>
-                  <h2
-                    style={{
-                      margin: 0,
-                      fontFamily: 'var(--font-display)',
-                      fontSize: '22px',
-                      textTransform: 'uppercase',
-                    }}
-                  >
-                    Choose Lili&apos;s First Signature Mode
-                  </h2>
+                  <h2 className="modal-title">Choose Lili&apos;s First Signature Mode</h2>
                 </div>
               </div>
 
-              <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-muted-card)' }}>
-                After casting, her Signature goes on a 3T cooldown and automatically switches to the
-                opposite mode next time (merging into <strong>OVERDRIVE FINALE</strong> on Cast #3).
+              <p className="modal-desc">
+                After casting, her Signature goes on a 3T cooldown and automatically switches to
+                the opposite mode next time (merging into <strong>OVERDRIVE FINALE</strong> on
+                Cast #3).
               </p>
 
               <div className="modal-mode-grid">
@@ -1463,15 +2054,15 @@ export const App: React.FC = () => {
                       mode: 'manic_panic' as SelectableLiliMode,
                       title: 'MODE A: MANIC PANIC',
                       quote: '"Don\'t leave me alone in the pit!!"',
-                      desc: '3E Fixed: Detonate all Combo Tags (+4 DMG/unique tag, non-consuming), Heal +7 HP & Adrenaline (+6 BLK now + +6 BLK next turn) to all allies, queue Terrified (-2 ATK DMG) on teammates next turn.',
-                      btnClass: 'btn-heal',
+                      desc: '3E Fixed: Detonate all Combo Tags (+4 DMG/tag), Heal +7 HP & Adrenaline (+6 BLK now + +6 BLK next turn) to all allies, queue Terrified on teammates next turn.',
+                      btnClass: 'is-emerald',
                     },
                     {
                       mode: 'crash_out_blast' as SelectableLiliMode,
                       title: 'MODE B: CRASH-OUT BLAST',
                       quote: '"BRO WHAT THE F—!!"',
-                      desc: '3E D20: 6/9/12/15/18 AoE Sonic DMG + Detonate all Combo Tags (+4 DMG/unique tag, non-consuming) + apply Weakened (2 rd, -25% enemy intent DMG).',
-                      btnClass: 'btn-stamp',
+                      desc: '3E D20: 6/9/12/15/18 AoE Sonic DMG + Detonate all Combo Tags (+4 DMG/tag) + apply Weakened (2 rd, -25% enemy intent DMG).',
+                      btnClass: 'is-crimson',
                     },
                   ] as const
                 ).map((opt) => (
@@ -1489,28 +2080,11 @@ export const App: React.FC = () => {
                     }
                   >
                     <div>
-                      <div
-                        style={{
-                          fontFamily: 'var(--font-display)',
-                          fontSize: '17px',
-                          color: 'var(--accent-sun)',
-                        }}
-                      >
-                        {opt.title}
-                      </div>
-                      <div
-                        style={{
-                          fontFamily: 'var(--font-mono)',
-                          fontSize: '11px',
-                          color: 'var(--text-muted-dark)',
-                          marginBottom: '6px',
-                        }}
-                      >
-                        {opt.quote}
-                      </div>
-                      <div style={{ fontSize: '12px', lineHeight: 1.35 }}>{opt.desc}</div>
+                      <div className="mode-card-title">{opt.title}</div>
+                      <div className="mode-card-quote">{opt.quote}</div>
+                      <div className="mode-card-desc">{opt.desc}</div>
                     </div>
-                    <span className={`comic-btn ${opt.btnClass}`} style={{ textAlign: 'center' }}>
+                    <span className={`glass-btn ${opt.btnClass}`}>
                       UNLOCK {opt.title.replace('MODE A: ', '').replace('MODE B: ', '')}
                     </span>
                   </button>
@@ -1520,42 +2094,40 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {/* VICTORY / DEFEAT END-OF-FIGHT OVERLAY */}
+        {/* VICTORY / DEFEAT OVERLAY */}
         {gameState.outcome !== 'ongoing' && (
           <div className="fdr-modal-backdrop" role="dialog" aria-modal="true">
-            <div className="fdr-modal-box" style={{ textAlign: 'center', alignItems: 'center' }}>
+            <div className="fdr-modal-box is-centered">
               <div
-                className="fdr-title-stamp"
-                style={{
-                  fontSize: '26px',
-                  padding: '6px 18px',
-                  backgroundColor:
-                    gameState.outcome === 'victory' ? 'var(--accent-sun)' : 'var(--accent-flaw)',
-                  color:
-                    gameState.outcome === 'victory' ? 'var(--ink)' : 'var(--text-on-dark)',
-                }}
+                className={`outcome-banner ${
+                  gameState.outcome === 'victory' ? 'is-victory' : 'is-defeat'
+                }`}
               >
                 {gameState.outcome === 'victory'
-                  ? 'QUARRY CLEARED — VICTORY!'
+                  ? 'QUARRY CLEARED — VICTORY'
                   : 'PARTY WIPED — DEFEAT'}
               </div>
-              <p style={{ margin: 0, fontSize: '14px' }}>
+              <p className="modal-desc">
                 {gameState.outcome === 'victory'
-                  ? `The Foreman collapsed on Turn ${gameState.turn}! Lili Ultimate Casts this run: ${gameState.ultimateCastCount}.`
+                  ? `The Foreman collapsed on Turn ${gameState.turn}. Lili Ultimate Casts this run: ${gameState.ultimateCastCount}.`
                   : `The Foreman held the pit on Turn ${gameState.turn}. Wipe resets Lili's Ultimate Cast Count to 0.`}
               </p>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', justifyContent: 'center' }}>
+              <div className="outcome-actions">
                 {gameState.outcome === 'victory' && (
                   <button
                     type="button"
-                    className="comic-btn btn-heal"
+                    className="glass-btn is-emerald"
                     onClick={handleNextFightKeepCasts}
                   >
-                    NEXT FIGHT (KEEP CAST COUNT = {gameState.ultimateCastCount})
+                    NEXT FIGHT (KEEP CASTS = {gameState.ultimateCastCount})
                   </button>
                 )}
-                <button type="button" className="comic-btn btn-stamp" onClick={handleFullRematch}>
-                  FULL REMATCH (RESET CAST COUNT = 0)
+                <button
+                  type="button"
+                  className="glass-btn is-crimson"
+                  onClick={handleFullRematch}
+                >
+                  FULL REMATCH (RESET)
                 </button>
               </div>
             </div>
