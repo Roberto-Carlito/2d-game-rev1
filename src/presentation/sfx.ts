@@ -75,6 +75,22 @@ class SoundEngine {
     this.playNoiseBurst(ctx, now, 0.035, 2200, 0.06, 'highpass');
   }
 
+  public targetLock(): void {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, now);
+    osc.frequency.exponentialRampToValueAtTime(1320, now + 0.045);
+    g.gain.setValueAtTime(0.09, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+    osc.connect(g).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.06);
+  }
+
   public rowSlide(): void {
     const ctx = this.ensureCtx();
     if (!ctx) return;

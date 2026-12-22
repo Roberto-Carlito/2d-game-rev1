@@ -2682,4 +2682,213 @@ body,
   }
 }
 
+/* =========================================================================
+   SLAY THE SPIRE DRAG-TO-TARGET ARROW, IDLE BREATHING & IMPACT VFX
+   ========================================================================= */
+.hoyo-card {
+  touch-action: none;
+  transform: rotate(var(--card-tilt, 0deg));
+}
+
+.hoyo-card:hover:not(.is-disabled) {
+  transform: translateY(-10px) rotate(0deg) scale(1.04);
+  z-index: 6;
+}
+
+.hoyo-card.is-being-dragged {
+  transform: translateY(-18px) rotate(0deg) scale(1.07);
+  border-color: var(--accent-sun);
+  box-shadow: 0 0 24px rgba(255, 183, 3, 0.72), 0 14px 28px rgba(0, 0, 0, 0.8);
+  z-index: 10;
+}
+
+.sts-drag-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9999;
+}
+
+.sts-arrow-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.sts-lock-reticle {
+  animation: reticleSpin 1.6s linear infinite;
+}
+
+.sts-aoe-pill {
+  position: fixed;
+  transform: translate(-50%, -100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 14px;
+  border-radius: var(--radius-md);
+  background: rgba(18, 21, 33, 0.94);
+  border: 1.5px solid var(--border-metal-bright);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.75);
+  transition: transform 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.sts-aoe-pill.is-ready {
+  border-color: var(--accent-sun);
+  box-shadow: 0 0 22px rgba(255, 183, 3, 0.65), 0 10px 28px rgba(0, 0, 0, 0.8);
+  transform: translate(-50%, -100%) scale(1.06);
+}
+
+.sts-aoe-name {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--text-ivory);
+}
+
+.sts-aoe-hint {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--accent-sun);
+}
+
+/* Target-locked highlight when Slay the Spire arrow snaps onto a unit */
+.formation-slot.is-drag-locked .hero-standee-img,
+.boss-standee-wrap.is-drag-locked .boss-standee-img {
+  filter: drop-shadow(0 0 22px rgba(255, 77, 90, 0.95)) drop-shadow(0 0 8px #ffd166);
+  transform: scale(1.07);
+}
+
+.formation-slot.is-drag-locked .standee-ground-ring,
+.boss-standee-wrap.is-drag-locked .boss-ground-ring {
+  border-color: #ff4d5a;
+  box-shadow: 0 0 22px rgba(255, 77, 90, 0.85);
+}
+
+/* Subtle organic idle breathing on living standees */
+.formation-slot:not(.is-dead):not(.anim-hit-shake):not(.anim-lunge-right) .hero-standee-img {
+  animation: idleBreathe 2.8s ease-in-out infinite;
+}
+
+.formation-slot.slot-P4:not(.is-dead) .hero-standee-img {
+  animation-delay: -0.9s;
+}
+
+.formation-slot.slot-P5:not(.is-dead) .hero-standee-img {
+  animation-delay: -1.7s;
+}
+
+.boss-standee-wrap:not(.is-dead):not(.anim-hit-shake):not(.anim-lunge-left) .boss-standee-img {
+  animation: bossBreathe 3.2s ease-in-out infinite;
+}
+
+/* Anime Impact VFX Bursts */
+.impact-vfx {
+  position: absolute;
+  top: 34%;
+  left: 50%;
+  width: 110px;
+  height: 110px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 25;
+}
+
+.impact-vfx.vfx-slash::before,
+.impact-vfx.vfx-slash::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+
+.impact-vfx.vfx-slash::before {
+  width: 115px;
+  height: 8px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, #fff7d6 35%, #ff5c6c 70%, transparent);
+  box-shadow: 0 0 18px #ff5c6c, 0 0 8px #ffd166;
+  transform: rotate(-32deg);
+  animation: slashStreak 360ms var(--ease-snap) forwards;
+}
+
+.impact-vfx.vfx-slash::after {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  border: 3px solid #ffd166;
+  box-shadow: 0 0 16px rgba(255, 183, 3, 0.8);
+  animation: impactRing 380ms ease-out forwards;
+}
+
+.impact-vfx.vfx-shield::before {
+  content: '';
+  position: absolute;
+  inset: 16px;
+  border-radius: 50%;
+  border: 3px solid #56cfe1;
+  background: radial-gradient(circle, rgba(86, 207, 225, 0.28), transparent 70%);
+  box-shadow: 0 0 18px rgba(86, 207, 225, 0.75);
+  animation: impactRing 420ms ease-out forwards;
+}
+
+@keyframes idleBreathe {
+  0%,
+  100% {
+    transform: translateY(0) scaleY(1);
+  }
+  50% {
+    transform: translateY(-3px) scaleY(1.022);
+  }
+}
+
+@keyframes bossBreathe {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-4px) scale(1.018);
+  }
+}
+
+@keyframes slashStreak {
+  0% {
+    opacity: 0;
+    transform: rotate(-32deg) scaleX(0.2);
+  }
+  28% {
+    opacity: 1;
+    transform: rotate(-32deg) scaleX(1.22);
+  }
+  100% {
+    opacity: 0;
+    transform: rotate(-32deg) scaleX(1.45);
+  }
+}
+
+@keyframes impactRing {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.35);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.45);
+  }
+}
+
+@keyframes reticleSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+
 

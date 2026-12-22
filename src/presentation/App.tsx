@@ -65,6 +65,28 @@ interface FloatingPopup {
   tone: 'dmg' | 'block' | 'heal' | 'stagger' | 'pull' | 'rxn';
 }
 
+interface ImpactVfx {
+  id: number;
+  unitId: UnitId;
+  kind: 'slash' | 'shield' | 'hook';
+}
+
+interface CardDragState {
+  actorId: UnitId;
+  cardUid: string;
+  def: CardDef;
+  isTargeted: boolean;
+  startX: number;
+  startY: number;
+  curX: number;
+  curY: number;
+  cardCenterX: number;
+  cardCenterY: number;
+  isDragging: boolean;
+  hoveredUnitId: UnitId | null;
+  overArena: boolean;
+}
+
 interface CutsceneState {
   tag: string;
   kicker: string;
@@ -354,6 +376,8 @@ export const App: React.FC = () => {
   const [diceWidget, setDiceWidget] = useState<DiceDisplayState | null>(null);
   const [cutscene, setCutscene] = useState<CutsceneState | null>(null);
   const [floaters, setFloaters] = useState<FloatingPopup[]>([]);
+  const [impactVfx, setImpactVfx] = useState<ImpactVfx[]>([]);
+  const [dragState, setDragState] = useState<CardDragState | null>(null);
   const [entityAnim, setEntityAnim] = useState<Record<UnitId, string>>({});
   const [stageShake, setStageShake] = useState<'none' | 'light' | 'heavy'>('none');
   const [hitstopActive, setHitstopActive] = useState<boolean>(false);
@@ -361,6 +385,9 @@ export const App: React.FC = () => {
 
   const gameStateRef = useRef<GameState>(gameState);
   gameStateRef.current = gameState;
+  const dragStateRef = useRef<CardDragState | null>(null);
+  dragStateRef.current = dragState;
+  const suppressClickRef = useRef<boolean>(false);
 
   const timersRef = useRef<Set<number>>(new Set());
   const diceTimerRef = useRef<number | null>(null);
@@ -437,6 +464,7 @@ export const App: React.FC = () => {
       }
 
       const newFloaters: FloatingPopup[] = [];
+      const newVfx: ImpactVfx[] = [];
       const nextAnims: Record<UnitId, string> = {};
       let maxDamageDealt = 0;
       let showedNewDice = false;
@@ -456,6 +484,11 @@ export const App: React.FC = () => {
             text: `-${dmg}`,
             tone: 'dmg',
           });
+          newVfx.push({
+            id: popupSeqRef.current++,
+            unitId: nextU.id,
+            kind: 'slash',
+          });
           nextAnims[nextU.id] = 'anim-hit-shake';
         } else if (hpDelta > 0) {
           newFloaters.push({
@@ -470,6 +503,11 @@ export const App: React.FC = () => {
             unitId: nextU.id,
             text: `+${blkDelta} BLK`,
             tone: 'block',
+          });
+          newVfx.push({
+            id: popupSeqRef.current++,
+            unitId: nextU.id,
+            kind: 'shield',
           });
         }
       }
@@ -615,6 +653,14 @@ export const App: React.FC = () => {
         }, 950);
       }
 
+      if (newVfx.length > 0) {
+        setImpactVfx((old) => [...old, ...newVfx]);
+        const vfxIds = new Set(newVfx.map((v) => v.id));
+        scheduleTimer(() => {
+          setImpactVfx((old) => old.filter((v) => !vfxIds.has(v.id)));
+        }, 440);
+      }
+
       if (Object.keys(nextAnims).length > 0) {
         setEntityAnim(nextAnims);
         scheduleTimer(() => setEntityAnim({}), 480);
@@ -737,7 +783,146 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleCardPointerDown = (
+    e: React.PointerEvent<HTMLElement>,
+    actor: UnitState,
+    cardUid: string,
+    def: CardDef
+  ) => {
+    if (e.button !== 0) return;
+    const check = canPlayCard(gameStateRef.current, actor.id, cardUid);
+    if (!check.ok) return;
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const isTargeted =
+      def.targetRule === 'enemy' ||
+      def.targetRule === 'ally' ||
+      def.targetRule === 'other_ally';
+
+    setDragState({
+      actorId: actor.id,
+      cardUid,
+      def,
+      isTargeted,
+      startX: e.clientX,
+      startY: e.clientY,
+      curX: e.clientX,
+      curY: e.clientY,
+      cardCenterX: rect.left + rect.width / 2,
+      cardCenterY: rect.top + rect.height * 0.35,
+      isDragging: false,
+      hoveredUnitId: null,
+      overArena: false,
+    });
+  };
+
+  const isDragActive = dragState !== null;
+
+  useEffect(() => {
+    if (!isDragActive) return;
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const cur = dragStateRef.current;
+      if (!cur) return;
+
+      const dist = Math.hypot(e.clientX - cur.startX, e.clientY - cur.startY);
+      const becameDragging = !cur.isDragging && dist > 10;
+      const isDragging = cur.isDragging || becameDragging;
+
+      if (becameDragging) {
+        sfx.cardSnap();
+        setPendingAction(null);
+        setInspectedCard(cur.def);
+      }
+
+      if (!isDragging) return;
+
+      const elements = document.elementsFromPoint(e.clientX, e.clientY);
+      let hoveredUnitId: UnitId | null = null;
+      let overArena = false;
+
+      const state = gameStateRef.current;
+      const actor = getUnit(state, cur.actorId);
+
+      for (const el of elements) {
+        if (cur.isTargeted && !hoveredUnitId) {
+          const unitEl = (el as HTMLElement).closest?.('[data-unit-id]') as HTMLElement | null;
+          const candId = unitEl?.dataset.unitId;
+          if (
+            candId &&
+            actor &&
+            isValidTargetForRule(state, actor, cur.def.targetRule, candId).valid
+          ) {
+            hoveredUnitId = candId;
+          }
+        }
+        if ((el as HTMLElement).classList?.contains('fdr-arena')) {
+          overArena = true;
+        }
+      }
+
+      if (hoveredUnitId && hoveredUnitId !== cur.hoveredUnitId) {
+        sfx.targetLock();
+      }
+
+      setDragState({
+        ...cur,
+        curX: e.clientX,
+        curY: e.clientY,
+        isDragging: true,
+        hoveredUnitId,
+        overArena,
+      });
+    };
+
+    const handlePointerUp = () => {
+      const cur = dragStateRef.current;
+      setDragState(null);
+      if (!cur || !cur.isDragging) return;
+
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 90);
+
+      if (cur.isTargeted && cur.hoveredUnitId) {
+        dispatchIntent({
+          type: 'PLAY_CARD',
+          actorId: cur.actorId,
+          cardUid: cur.cardUid,
+          targetId: cur.hoveredUnitId,
+        });
+      } else if (!cur.isTargeted && cur.overArena) {
+        dispatchIntent({
+          type: 'PLAY_CARD',
+          actorId: cur.actorId,
+          cardUid: cur.cardUid,
+        });
+      }
+    };
+
+    const handleCancel = (e: Event) => {
+      if (dragStateRef.current?.isDragging) {
+        e.preventDefault();
+      }
+      setDragState(null);
+    };
+
+    window.addEventListener('pointermove', handlePointerMove, { passive: true });
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handleCancel);
+    window.addEventListener('contextmenu', handleCancel);
+
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handleCancel);
+      window.removeEventListener('contextmenu', handleCancel);
+    };
+  }, [isDragActive, dispatchIntent]);
+
   const handleCardClick = (actor: UnitState, cardUid: string, def: CardDef) => {
+    if (suppressClickRef.current) return;
     setInspectedCard(def);
     if (pendingAction?.kind === 'card' && pendingAction.cardUid === cardUid) {
       setPendingAction(null);
@@ -802,6 +987,11 @@ export const App: React.FC = () => {
 
   const isUnitValidPendingTarget = useCallback(
     (candidateId: UnitId): boolean => {
+      if (dragState?.isDragging && dragState.isTargeted) {
+        const actor = getUnit(gameState, dragState.actorId);
+        if (!actor) return false;
+        return isValidTargetForRule(gameState, actor, dragState.def.targetRule, candidateId).valid;
+      }
       if (!pendingAction) return false;
       if (pendingAction.kind === 'swap') {
         return canSwapRow(gameState, pendingAction.actorId, candidateId).ok;
@@ -811,7 +1001,7 @@ export const App: React.FC = () => {
       return isValidTargetForRule(gameState, actor, pendingAction.def.targetRule, candidateId)
         .valid;
     },
-    [gameState, pendingAction]
+    [dragState, gameState, pendingAction]
   );
 
   const handleUnitClicked = (unit: UnitState) => {
@@ -1272,30 +1462,38 @@ export const App: React.FC = () => {
                   const isDead = unit.hp <= 0;
                   const tempoStacks = unit.statuses['status.lullaby_tempo'] ?? 0;
 
+                  const isDragLocked =
+                    dragState?.isDragging && dragState.hoveredUnitId === unit.id;
+
                   return (
                     <div
                       key={slotId}
                       id={`entity-${unit.id}`}
+                      data-unit-id={unit.id}
                       className={`formation-slot slot-${slotId} row-${row} ${theme.className} ${
                         isSelected ? 'is-selected' : ''
                       } ${isTargetable ? 'is-targetable' : ''} ${
-                        isWideOpen ? 'is-wide-open' : ''
-                      } ${isComatose ? 'is-comatose' : ''} ${isDead ? 'is-dead' : ''} ${
-                        entityAnim[unit.id] ?? ''
-                      }`}
+                        isDragLocked ? 'is-drag-locked' : ''
+                      } ${isWideOpen ? 'is-wide-open' : ''} ${
+                        isComatose ? 'is-comatose' : ''
+                      } ${isDead ? 'is-dead' : ''} ${entityAnim[unit.id] ?? ''}`}
                       style={{
                         ['--role-primary' as string]: theme.primary,
                         ['--role-secondary' as string]: theme.secondary,
                       }}
                       onClick={() => handleUnitClicked(unit)}
-                      onDragOver={(e) => {
-                        if (isTargetable) e.preventDefault();
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        handleUnitClicked(unit);
-                      }}
                     >
+                      {/* IMPACT SLASH / SHIELD VFX BURSTS */}
+                      {impactVfx
+                        .filter((v) => v.unitId === unit.id)
+                        .map((v) => (
+                          <div
+                            key={v.id}
+                            className={`impact-vfx vfx-${v.kind}`}
+                            aria-hidden="true"
+                          />
+                        ))}
+
                       {/* FLOATING COMBAT NUMBERS */}
                       {floaters
                         .filter((f) => f.unitId === unit.id)
@@ -1592,19 +1790,28 @@ export const App: React.FC = () => {
               {/* TOWERING FOREMAN STANDEE (FACING LEFT) */}
               <div
                 id="entity-foreman"
+                data-unit-id={boss.id}
                 className={`boss-standee-wrap ${
                   isUnitValidPendingTarget(boss.id) ? 'is-targetable' : ''
+                } ${
+                  dragState?.isDragging && dragState.hoveredUnitId === boss.id
+                    ? 'is-drag-locked'
+                    : ''
                 } ${boss.hp <= 0 ? 'is-dead' : ''} ${entityAnim[boss.id] ?? ''}`}
                 onClick={() => handleUnitClicked(boss)}
-                onDragOver={(e) => {
-                  if (isUnitValidPendingTarget(boss.id)) e.preventDefault();
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  handleUnitClicked(boss);
-                }}
               >
                 <div className="boss-bark-pill">{bossBark}</div>
+
+                {/* IMPACT SLASH / SHIELD VFX BURSTS */}
+                {impactVfx
+                  .filter((v) => v.unitId === boss.id)
+                  .map((v) => (
+                    <div
+                      key={v.id}
+                      className={`impact-vfx vfx-${v.kind}`}
+                      aria-hidden="true"
+                    />
+                  ))}
 
                 {floaters
                   .filter((f) => f.unitId === boss.id)
@@ -1896,15 +2103,19 @@ export const App: React.FC = () => {
                     : 'No cards left in hand — switch hero or press END TURN.'}
               </div>
             ) : (
-              activeHero.hand.map((inst) => {
+              activeHero.hand.map((inst, cardIdx) => {
                 const def = CARD_DEFS[inst.defId];
                 if (!def) return null;
                 const playCheck = canPlayCard(gameState, activeHero.id, inst.uid);
                 const isSelected =
                   pendingAction?.kind === 'card' && pendingAction.cardUid === inst.uid;
+                const isBeingDragged =
+                  dragState?.isDragging && dragState.cardUid === inst.uid;
                 const isFlaw = def.type === 'flaw';
                 const isPeakCard = def.skyPhaseOnly === 'peak';
                 const peakUnlocked = isPeakCard && isPeakSky;
+                const midIdx = (activeHero.hand.length - 1) / 2;
+                const fanTilt = (cardIdx - midIdx) * 1.4;
 
                 const shortType =
                   def.type === 'attack'
@@ -1921,34 +2132,19 @@ export const App: React.FC = () => {
                   <article
                     key={inst.uid}
                     id={`card-${inst.uid}`}
-                    draggable={playCheck.ok}
-                    onDragStart={() => {
-                      setInspectedCard(def);
-                      if (
-                        playCheck.ok &&
-                        (def.targetRule === 'enemy' ||
-                          def.targetRule === 'ally' ||
-                          def.targetRule === 'other_ally')
-                      ) {
-                        setPendingAction({
-                          kind: 'card',
-                          actorId: activeHero.id,
-                          cardUid: inst.uid,
-                          def,
-                        });
-                      }
-                    }}
+                    onPointerDown={(e) => handleCardPointerDown(e, activeHero, inst.uid, def)}
                     onMouseEnter={() => setInspectedCard(def)}
                     onClick={() => handleCardClick(activeHero, inst.uid, def)}
                     className={`hoyo-card ${isFlaw ? 'is-flaw' : ''} ${
                       isPeakCard ? (peakUnlocked ? 'is-peak-unlocked' : 'is-peak-locked') : ''
                     } ${!playCheck.ok ? 'is-disabled' : ''} ${
                       isSelected ? 'is-selected' : ''
-                    }`}
+                    } ${isBeingDragged ? 'is-being-dragged' : ''}`}
                     style={{
                       ['--card-accent' as string]: isPeakCard
                         ? '#ffb703'
                         : activeHeroTheme.primary,
+                      ['--card-tilt' as string]: `${fanTilt}deg`,
                     }}
                   >
                     <div className="card-top-bar">
@@ -2135,6 +2331,108 @@ export const App: React.FC = () => {
                 </button>
               </div>
             </div>
+          </div>
+        )}
+        {/* SLAY THE SPIRE CURVED DRAG-TO-TARGET ARROW & AOE DROP OVERLAY */}
+        {dragState?.isDragging && (
+          <div className="sts-drag-layer" aria-hidden="true">
+            {dragState.isTargeted ? (
+              (() => {
+                const x0 = dragState.cardCenterX;
+                const y0 = dragState.cardCenterY;
+                const x1 = dragState.curX;
+                const y1 = dragState.curY;
+                const cx = (x0 + x1) / 2;
+                const cy = Math.min(y0, y1) - Math.max(72, Math.abs(x1 - x0) * 0.24);
+                const locked = dragState.hoveredUnitId !== null;
+                const strokeColor = locked ? '#ff4d5a' : '#ffb703';
+                const glowColor = locked
+                  ? 'rgba(255, 77, 90, 0.85)'
+                  : 'rgba(255, 183, 3, 0.75)';
+                const tipAngle = (Math.atan2(y1 - cy, x1 - cx) * 180) / Math.PI;
+                const segments = Array.from({ length: 12 }, (_, idx) => {
+                  const t = 0.08 + idx * 0.072;
+                  const mt = 1 - t;
+                  const px = mt * mt * x0 + 2 * mt * t * cx + t * t * x1;
+                  const py = mt * mt * y0 + 2 * mt * t * cy + t * t * y1;
+                  const dx = 2 * mt * (cx - x0) + 2 * t * (x1 - cx);
+                  const dy = 2 * mt * (cy - y0) + 2 * t * (y1 - cy);
+                  const deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+                  const scale = 0.55 + t * 0.65;
+                  return { px, py, deg, scale, key: idx };
+                });
+
+                return (
+                  <svg className="sts-arrow-svg">
+                    <defs>
+                      <filter id="stsArrowGlow" x="-30%" y="-30%" width="160%" height="160%">
+                        <feDropShadow
+                          dx="0"
+                          dy="0"
+                          stdDeviation="4"
+                          floodColor={glowColor}
+                        />
+                      </filter>
+                    </defs>
+                    {/* Glowing Bézier guide spline */}
+                    <path
+                      d={`M ${x0} ${y0} Q ${cx} ${cy} ${x1} ${y1}`}
+                      fill="none"
+                      stroke={strokeColor}
+                      strokeOpacity="0.45"
+                      strokeWidth={locked ? '4.5' : '3.5'}
+                      strokeDasharray="8 8"
+                      filter="url(#stsArrowGlow)"
+                    />
+                    {/* Segmented Slay the Spire energy chevrons */}
+                    {segments.map((s) => (
+                      <polygon
+                        key={s.key}
+                        points="-6,-5 6,0 -6,5 -3,0"
+                        fill={strokeColor}
+                        transform={`translate(${s.px} ${s.py}) rotate(${s.deg}) scale(${s.scale})`}
+                        filter="url(#stsArrowGlow)"
+                      />
+                    ))}
+                    {/* Pulsing target-lock reticle when hovering a valid target */}
+                    {locked && (
+                      <g transform={`translate(${x1} ${y1})`} className="sts-lock-reticle">
+                        <circle
+                          r="24"
+                          fill="rgba(255, 77, 90, 0.14)"
+                          stroke="#ff4d5a"
+                          strokeWidth="2.5"
+                          strokeDasharray="10 6"
+                        />
+                        <circle r="14" fill="none" stroke="#ffd166" strokeWidth="1.5" />
+                      </g>
+                    )}
+                    {/* Sharp arrowhead */}
+                    <polygon
+                      points="-14,-10 10,0 -14,10 -8,0"
+                      fill={locked ? '#ff4d5a' : '#ffd166'}
+                      stroke="#fff6d6"
+                      strokeWidth="1.5"
+                      transform={`translate(${x1} ${y1}) rotate(${tipAngle})`}
+                      filter="url(#stsArrowGlow)"
+                    />
+                  </svg>
+                );
+              })()
+            ) : (
+              <div
+                className={`sts-aoe-pill ${dragState.overArena ? 'is-ready' : ''}`}
+                style={{
+                  left: `${dragState.curX}px`,
+                  top: `${dragState.curY - 26}px`,
+                }}
+              >
+                <span className="sts-aoe-name">{dragState.def.name}</span>
+                <span className="sts-aoe-hint">
+                  {dragState.overArena ? 'RELEASE TO CAST' : 'DRAG INTO ARENA'}
+                </span>
+              </div>
+            )}
           </div>
         )}
       </main>
