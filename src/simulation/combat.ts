@@ -100,6 +100,17 @@ export function computeSkyClue(current: SkyPhase, next: SkyPhase): SkyClue {
   return 'dimming';
 }
 
+export function getSkyClueText(clue: SkyClue): string {
+  switch (clue) {
+    case 'brightening':
+      return "It's shining brighter...";
+    case 'dimming':
+      return "It's dimming...";
+    case 'anomalous':
+      return 'The sky shudders anomalously...';
+  }
+}
+
 export function createSkyCycleState(
   dungeonId = 'dungeon.quarry_rig',
   track: SkyPhase[] = QUARRY_RIG_SKY_TRACK
@@ -107,11 +118,13 @@ export function createSkyCycleState(
   const safeTrack: SkyPhase[] = track.length > 0 ? [...track] : [...QUARRY_RIG_SKY_TRACK];
   const currentPhase = safeTrack[0];
   const nextPhase = safeTrack[1 % safeTrack.length];
+  const nextClue = computeSkyClue(currentPhase, nextPhase);
   return {
     dungeonId,
     track: safeTrack,
     currentPhase,
-    nextClue: computeSkyClue(currentPhase, nextPhase),
+    nextClue,
+    nextClueText: getSkyClueText(nextClue),
     history: [{ turn: 1, phase: currentPhase }],
   };
 }
@@ -123,8 +136,10 @@ export function advanceSkyCycle(skyCycle: SkyCycleState, turn: number): void {
   const nextIdx = turn % len;
   const currentPhase = skyCycle.track[idx];
   const nextPhase = skyCycle.track[nextIdx];
+  const nextClue = computeSkyClue(currentPhase, nextPhase);
   skyCycle.currentPhase = currentPhase;
-  skyCycle.nextClue = computeSkyClue(currentPhase, nextPhase);
+  skyCycle.nextClue = nextClue;
+  skyCycle.nextClueText = getSkyClueText(nextClue);
   skyCycle.history.push({ turn, phase: currentPhase });
 }
 
@@ -196,24 +211,44 @@ export function selectEnemyIntentsForTurn(state: GameState, enemy: UnitState): v
   if (intents.length > 0) {
     const findIntent = (id: string) => intents.find((i) => i.id === id);
     const livingParty = state.units.filter((u) => u.faction === 'party' && u.hp > 0);
-    const vanguardEmpty = isVanguardEmpty(state);
+    const vanguardUnits = livingParty.filter((u) => getUnitRow(u) === 'vanguard');
+    const rearguardUnits = livingParty.filter((u) => getUnitRow(u) === 'rearguard');
+    const vanguardEmpty = vanguardUnits.length === 0;
     const anyWideOpen = livingParty.some((u) => isUnitWideOpen(state, u));
-    const anyLowUnblocked = livingParty.some((u) => u.block === 0 && u.hp < u.maxHp * 0.5);
-    const anyRearguardUnprotected =
+    const rivetDamage = computeHostileIntentDamage(enemy, 14);
+    const anyLowUnblockedOrLethal = livingParty.some(
+      (u) => (u.block === 0 && u.hp < u.maxHp * 0.5) || u.hp + u.block <= rivetDamage
+    );
+    const hookDamage = computeHostileIntentDamage(enemy, 8);
+    const rearHasKillable = rearguardUnits.some((u) => u.hp + u.block <= hookDamage);
+    const rearHasWideOpenTrap = rearguardUnits.some(
+      (u) => u.wideOpenWhenUnshieldedInFront && u.block === 0
+    );
+    const rearHasUnprotected = rearguardUnits.some((u) => u.block === 0);
+    // Ruthless Hook Pull:
+    // - Killable Rearguard target (immediate lethal)
+    // - Self-preservation when <75% HP or took >=20 DMG (avoid risking interruptible Haymaker)
+    // - Disrupt lone Vanguard tank by yanking unprotected Rearguard (especially Wide Open target) into Front
+    // - Never waste Hook Pull if 2+ heroes are already stacked in Vanguard for a massive Haymaker AoE (unless Rearguard is killable)
+    const shouldHookPull =
       !vanguardEmpty &&
-      livingParty.some((u) => getUnitRow(u) === 'rearguard' && u.block === 0);
+      rearguardUnits.length > 0 &&
+      enemy.lastActionIntentId !== 'intent.hook_pull' &&
+      (rearHasKillable ||
+        (vanguardUnits.length === 1 &&
+          enemy.lastActionIntentId === 'intent.haymaker' &&
+          !enemy.lastActionInterrupted &&
+          (rearHasWideOpenTrap || rearHasUnprotected)) ||
+        (vanguardUnits.length === 1 &&
+          (enemy.hp < enemy.maxHp * 0.75 || (enemy.damageTakenLastPlayerPhase ?? 0) >= 20) &&
+          rearHasUnprotected));
 
     let chosen: EnemyIntentDef | undefined;
-    // Priority 1: Exposed / Wide Open / (0 BLK & <50% HP) -> Rivet Slam
-    if ((vanguardEmpty || anyWideOpen || anyLowUnblocked) && findIntent('intent.rivet_slam')) {
+    // Priority 1: Exposed / Wide Open / (0 BLK & <50% HP) / Lethal -> Rivet Slam
+    if ((vanguardEmpty || anyWideOpen || anyLowUnblockedOrLethal) && findIntent('intent.rivet_slam')) {
       chosen = findIntent('intent.rivet_slam');
-    } else if (
-      // Priority 2: Rearguard unprotected / setup -> Hook Pull
-      anyRearguardUnprotected &&
-      enemy.lastActionIntentId === 'intent.haymaker' &&
-      !enemy.lastActionInterrupted &&
-      findIntent('intent.hook_pull')
-    ) {
+    } else if (shouldHookPull && findIntent('intent.hook_pull')) {
+      // Priority 2: Ruthless Hook Pull (lethal rear / self-preservation / yank Wide Open or unprotected rear into Front)
       chosen = findIntent('intent.hook_pull');
     } else if (
       // Priority 3: If Haymaker interrupted last turn -> Rivet Slam
@@ -223,7 +258,7 @@ export function selectEnemyIntentsForTurn(state: GameState, enemy: UnitState): v
     ) {
       chosen = findIntent('intent.rivet_slam');
     } else {
-      // Priority 4: Else Haymaker (or first available intent)
+      // Priority 4: Else Haymaker (12 Front AoE — ruthless cleave when 2+ heroes are in Vanguard)
       chosen = findIntent('intent.haymaker') ?? intents[0];
     }
 
@@ -1167,9 +1202,22 @@ function resolveEnemyTarget(
         if (intent.kind === 'aoe') {
           return { targetUnits: pool, targetIds: pool.map((u) => u.id) };
         }
-        // Prefer unprotected (0 BLK) lowest-HP target in pool
+        // Ruthless priority: 1) Killable target, 2) Wide-Open-vulnerable Rearguard (yanks GM into Vanguard!), 3) Unprotected lowest-HP
+        const hookDmg =
+          intent.telegraph.baseAmount !== undefined
+            ? computeHostileIntentDamage(enemy, intent.telegraph.baseAmount)
+            : 0;
+        const killable = pool.filter((u) => u.hp + u.block <= hookDmg);
+        const wideOpenTraps = pool.filter((u) => u.wideOpenWhenUnshieldedInFront);
         const unprotected = pool.filter((u) => u.block === 0);
-        const candidates = unprotected.length > 0 ? unprotected : pool;
+        const candidates =
+          killable.length > 0
+            ? killable
+            : wideOpenTraps.length > 0
+              ? wideOpenTraps
+              : unprotected.length > 0
+                ? unprotected
+                : pool;
         const sorted = [...candidates].sort((a, b) => a.hp - b.hp);
         return { primaryTarget: sorted[0], targetUnits: [sorted[0]], targetIds: [sorted[0].id] };
       }
@@ -1857,8 +1905,10 @@ export function applyPlayerIntent(
         });
       }
 
-      const livingAllies = state.units.filter((u) => u.faction === 'party' && u.hp > 0);
-      for (const ally of livingAllies) {
+      const livingTeammates = state.units.filter(
+        (u) => u.faction === 'party' && u.hp > 0 && u.id !== actor.id
+      );
+      for (const ally of livingTeammates) {
         applyDamage({
           state,
           actor,

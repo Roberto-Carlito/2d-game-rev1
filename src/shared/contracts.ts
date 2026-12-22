@@ -206,6 +206,7 @@ export interface SkyCycleState {
   track: SkyPhase[];
   currentPhase: SkyPhase;
   nextClue: SkyClue;
+  nextClueText: string;
   history: SkyCycleHistoryEntry[];
 }
 

@@ -206,6 +206,7 @@ describe('faced-dice-rpg v0.2 — Phase 1 (Combat & Pacing) & Phase 2 (Vanguard 
       expect(state.turn).toBe(i + 1);
       expect(state.skyCycle.currentPhase).toBe(expectedPhases[i]);
       expect(state.skyCycle.nextClue).toBe(expectedClues[i]);
+      expect(state.skyCycle.nextClueText.length).toBeGreaterThan(0);
       expect(state.skyCycle.history).toHaveLength(i + 1);
       expect(state.skyCycle.history[i]).toEqual({ turn: i + 1, phase: expectedPhases[i] });
 
@@ -219,7 +220,7 @@ describe('faced-dice-rpg v0.2 — Phase 1 (Combat & Pacing) & Phase 2 (Vanguard 
     }
   });
 
-  it('Phase 1.6: Bounded Comatose (Turn 1 EoR 11+ wakes clean, Turn 2 EoR auto-wakes clean) + 0E SNORE (4 enemy / 2 ally friendly fire, 1/turn)', () => {
+  it('Phase 1.6: Bounded Comatose (Turn 1 EoR 11+ wakes clean, Turn 2 EoR auto-wakes clean) + 0E SNORE (4 enemy / 2 teammates-only friendly fire, 1/turn)', () => {
     let state = createInitialGameState(createSeededRng(108), {
       skipInitialShuffle: true,
       persistedUltimateCastCount: 2,
@@ -253,7 +254,7 @@ describe('faced-dice-rpg v0.2 — Phase 1 (Combat & Pacing) & Phase 2 (Vanguard 
     const liliBlkBefore = getUnit(state, 'unit.lili')!.block; // 16 BLK
     const foremanHpBefore = getUnit(state, 'enemy.foreman')!.hp;
 
-    // Cast 0E SNORE while Comatose!
+    // Cast 0E SNORE while Comatose! Hits enemies (4) + teammates only (2), excluding Lili!
     expect(canUseSnore(state, 'unit.lili').ok).toBe(true);
     state = applyPlayerIntent(state, { type: 'SNORE', actorId: 'unit.lili' });
     expect(getUnit(state, 'enemy.foreman')!.hp).toBe(foremanHpBefore - 4);
@@ -261,7 +262,7 @@ describe('faced-dice-rpg v0.2 — Phase 1 (Combat & Pacing) & Phase 2 (Vanguard 
     expect(getUnit(state, 'unit.mumei')!.hp).toBe(mumeiHpBefore - 1);
     expect(getUnit(state, 'unit.gm')!.block).toBe(gmBlkBefore - 2);
     expect(getUnit(state, 'unit.gm')!.hp).toBe(gmHpBefore);
-    expect(getUnit(state, 'unit.lili')!.block).toBe(liliBlkBefore - 2);
+    expect(getUnit(state, 'unit.lili')!.block).toBe(liliBlkBefore); // Lili excluded from friendly fire!
     expect(state.recentEvents.some((e) => e.type === 'SNORE_CAST')).toBe(true);
 
     // Second SNORE same turn is rejected (1/turn)
@@ -365,14 +366,16 @@ describe('faced-dice-rpg v0.2 — Phase 1 (Combat & Pacing) & Phase 2 (Vanguard 
     expect(getUnit(state, 'unit.gm')!.hp).toBe(36);
     expect(getUnit(state, 'unit.lili')!.hp).toBe(32);
 
-    // 2) Turn 2 Hook Pull targets unprotected lowest-HP Rearguard (Lili: 32 HP) -> deals 8+2 stoked = 10 DMG and pulls Lili to Vanguard!
+    // 2) Turn 2 Hook Pull ruthlessly targets Wide-Open-vulnerable Rearguard (GM: 36 HP) -> deals 8+2 stoked = 10 DMG and yanks GM to Vanguard!
     expect(getUnit(state, 'enemy.foreman')!.actionIntentId).toBe('intent.hook_pull');
     state = readyAllParty(state);
-    expect(getUnit(state, 'unit.lili')!.hp).toBe(22); // 32 - 10
-    expect(getUnitRow(getUnit(state, 'unit.lili')!)).toBe('vanguard');
+    expect(getUnit(state, 'unit.gm')!.hp).toBe(26); // 36 - 10
+    expect(getUnitRow(getUnit(state, 'unit.gm')!)).toBe('vanguard');
+    expect(isUnitWideOpen(state, getUnit(state, 'unit.gm')!)).toBe(true);
+    expect(getUnit(state, 'enemy.foreman')!.actionIntentId).toBe('intent.rivet_slam'); // Immediate ruthless follow-up!
     expect(
       state.recentEvents.some(
-        (e) => e.type === 'UNIT_PULLED_TO_ROW' && e.targetId === 'unit.lili' && e.toRow === 'vanguard'
+        (e) => e.type === 'UNIT_PULLED_TO_ROW' && e.targetId === 'unit.gm' && e.toRow === 'vanguard'
       )
     ).toBe(true);
 
