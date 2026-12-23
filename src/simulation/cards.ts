@@ -437,6 +437,38 @@ export const CARD_DEFS: Record<CardId, CardDef> = {
     },
   },
 
+  'card.velvet_bouncer': {
+    id: 'card.velvet_bouncer',
+    name: 'Velvet Bouncer',
+    ownerHint: 'unit.gm',
+    cost: 2,
+    type: 'skill',
+    targetRule: 'self',
+    retain: true,
+    returnOnSummonEnd: true,
+    summary: 'Summon Velvet Bouncer in Vanguard (20 HP, 3T, Taunt). Counters hostile hits for 5 DMG (even blocked/lethal). Retain. Returns when KO\'d/expired.',
+    resolution: {
+      kind: 'fixed',
+      fixedOps: [{ op: 'summon', summonId: 'summon.velvet_bouncer' }],
+    },
+  },
+
+  'card.call_girl': {
+    id: 'card.call_girl',
+    name: 'Call Girl',
+    ownerHint: 'unit.gm',
+    cost: 2,
+    type: 'skill',
+    targetRule: 'self',
+    retain: true,
+    returnOnSummonEnd: true,
+    summary: 'Summon Call Girl beside you (12 HP, 1 EVA, 3T) & gain 2 Evasion. Deals 3 DMG when you or she dodges. Retain. Returns when KO\'d/expired.',
+    resolution: {
+      kind: 'fixed',
+      fixedOps: [{ op: 'summon', summonId: 'summon.call_girl' }],
+    },
+  },
+
   'card.nig_you_gon_get_jump': {
     id: 'card.nig_you_gon_get_jump',
     name: 'NIG YOU GON GET JUMP',

@@ -23,6 +23,7 @@ import { CARD_DEFS } from './cards';
 import { RngFn, rollD20, shuffleInPlace } from './rng';
 import { COMBO_TAG_STATUS_IDS, STATUS_META } from './statusMeta';
 import { cleanupHandForEndTurn, drawCards, MAX_HAND_SIZE } from './systems/deck';
+import { SUMMON_DEFS } from './summons';
 import { createCoreTrioAndForeman } from './units';
 
 export const QUARRY_RIG_SKY_TRACK: SkyPhase[] = [
@@ -43,6 +44,7 @@ export interface OpExecutionContext {
   enemyDamageOverride?: number;
   targetUnitsOverride?: UnitState[];
   lastActualVictim?: UnitState;
+  lastHitDodged?: boolean;
 }
 
 interface ReactiveLowHpTracker {
@@ -216,7 +218,7 @@ export function selectEnemyIntentsForTurn(state: GameState, enemy: UnitState): v
     const vanguardEmpty = vanguardUnits.length === 0;
     const anyWideOpen = livingParty.some((u) => isUnitWideOpen(state, u));
     const rivetDamage = computeHostileIntentDamage(enemy, 14);
-    const anyLowUnblockedOrLethal = livingParty.some(
+    const anyLowUnblockedOrLethal = vanguardUnits.some(
       (u) => (u.block === 0 && u.hp < u.maxHp * 0.5) || u.hp + u.block <= rivetDamage
     );
     const hookDamage = computeHostileIntentDamage(enemy, 8);
@@ -401,7 +403,30 @@ interface ApplyDamageOptions {
   rng?: RngFn;
 }
 
-function applyDamage(opts: ApplyDamageOptions): { actualVictim: UnitState; totalDamage: number; hpLoss: number } {
+function returnSummonCardToOwner(state: GameState, summon: UnitState): void {
+  if (!summon.sourceCardId || !summon.ownerId) return;
+  const cardId = summon.sourceCardId;
+  summon.sourceCardId = undefined;
+  const owner = getUnit(state, summon.ownerId);
+  if (
+    owner &&
+    owner.hp > 0 &&
+    owner.hand.length < MAX_HAND_SIZE &&
+    !owner.hand.some((c) => c.defId === cardId)
+  ) {
+    owner.hand.push({
+      uid: `ret::${owner.id}::${cardId}::${state.nextCardSeq++}`,
+      defId: cardId,
+    });
+  }
+}
+
+function applyDamage(opts: ApplyDamageOptions): {
+  actualVictim: UnitState;
+  totalDamage: number;
+  hpLoss: number;
+  dodged?: boolean;
+} {
   const {
     state,
     actor,
@@ -431,6 +456,75 @@ function applyDamage(opts: ApplyDamageOptions): { actualVictim: UnitState; total
         actualVictim = ally;
         break;
       }
+    }
+  }
+
+  // Step 1b: Data-driven Evasion dodge against hostile hits (dodgesHostileHit: true)
+  if (actor.faction === 'hostile' && baseAmount > 0) {
+    const dodgeEntry = Object.entries(actualVictim.statuses).find(
+      ([sid, stacks]) => stacks > 0 && STATUS_META[sid]?.dodgesHostileHit === true
+    );
+    if (dodgeEntry) {
+      const [dodgeStatusId, stacks] = dodgeEntry;
+      const remainingEvasion = stacks - 1;
+      if (remainingEvasion <= 0) {
+        delete actualVictim.statuses[dodgeStatusId];
+      } else {
+        actualVictim.statuses[dodgeStatusId] = remainingEvasion;
+      }
+      state.recentEvents.push({
+        type: 'UNIT_DODGED',
+        unitId: actualVictim.id,
+        attackerId: actor.id,
+        remainingEvasion,
+      });
+
+      const dodgeCounters: UnitState[] = [];
+      const seenIds = new Set<UnitId>();
+      if (
+        actualVictim.isSummon &&
+        actualVictim.hp > 0 &&
+        (actualVictim.dodgeCounterDamage ?? 0) > 0
+      ) {
+        dodgeCounters.push(actualVictim);
+        seenIds.add(actualVictim.id);
+      }
+      for (const u of state.units) {
+        if (
+          !seenIds.has(u.id) &&
+          u.faction === actualVictim.faction &&
+          u.isSummon &&
+          u.ownerId === actualVictim.id &&
+          u.hp > 0 &&
+          (u.dodgeCounterDamage ?? 0) > 0
+        ) {
+          dodgeCounters.push(u);
+          seenIds.add(u.id);
+        }
+      }
+      for (const summon of dodgeCounters) {
+        if (actor.hp <= 0) break;
+        const counterRes = applyDamage({
+          state,
+          actor: summon,
+          victim: actor,
+          baseAmount: summon.dodgeCounterDamage!,
+          isAttack: false,
+          allowIntercept: false,
+          applyMarkedBonus: false,
+          reactiveTracker,
+          rng: opts.rng,
+        });
+        state.recentEvents.push({
+          type: 'SUMMON_COUNTER',
+          summonUnitId: summon.id,
+          attackerId: actor.id,
+          damage: counterRes.totalDamage,
+          trigger: 'on_owner_dodge',
+        });
+      }
+
+      return { actualVictim, totalDamage: 0, hpLoss: 0, dodged: true };
     }
   }
 
@@ -486,6 +580,40 @@ function applyDamage(opts: ApplyDamageOptions): { actualVictim: UnitState; total
   const hpLoss = dmg - absorbed;
   actualVictim.block -= absorbed;
   actualVictim.hp = Math.max(0, actualVictim.hp - hpLoss);
+
+  // Step 3b: Summon on-hit counter against hostile attackers (fires on blocked hits and lethal blows if counterOnLethal)
+  if (
+    actor.faction === 'hostile' &&
+    actor.hp > 0 &&
+    actualVictim.isSummon &&
+    (actualVictim.hp > 0 || actualVictim.counterOnLethal === true) &&
+    (actualVictim.counterDamageOnHit ?? 0) > 0 &&
+    dmg > 0
+  ) {
+    const counterRes = applyDamage({
+      state,
+      actor: actualVictim,
+      victim: actor,
+      baseAmount: actualVictim.counterDamageOnHit!,
+      isAttack: false,
+      allowIntercept: false,
+      applyMarkedBonus: false,
+      reactiveTracker,
+      rng: opts.rng,
+    });
+    state.recentEvents.push({
+      type: 'SUMMON_COUNTER',
+      summonUnitId: actualVictim.id,
+      attackerId: actor.id,
+      damage: counterRes.totalDamage,
+      trigger: 'on_hit',
+    });
+  }
+
+  // Step 3c: Return summon card to owner's hand immediately on KO
+  if (actualVictim.isSummon && actualVictim.hp <= 0) {
+    returnSummonCardToOwner(state, actualVictim);
+  }
 
   // Track Player Phase damage & direct attack hits on hostile units (for Bonus Action & Reaction)
   if (actor.faction === 'party' && actualVictim.faction === 'hostile') {
@@ -548,8 +676,8 @@ function applyDamage(opts: ApplyDamageOptions): { actualVictim: UnitState; total
     }
   }
 
-  // Step 5: Reactive <= 40% HP tracker for alternating multi-mode signature
-  if (reactiveTracker && actualVictim.faction === 'party' && dmg > 0) {
+  // Step 5: Reactive <= 40% HP tracker for alternating multi-mode signature (heroes only)
+  if (reactiveTracker && actualVictim.faction === 'party' && !actualVictim.isSummon && dmg > 0) {
     const threshold = Math.floor(actualVictim.maxHp * 0.4);
     if (actualVictim.hp <= threshold) {
       if (actualVictim.pinnedSignature?.kind === 'lili_alternating') {
@@ -703,6 +831,7 @@ export const OP_HANDLERS: { [K in CardOp['op']]: OpHandler<Extract<CardOp, { op:
       rng: ctx.rng,
     });
     ctx.lastActualVictim = result.actualVictim;
+    ctx.lastHitDodged = Boolean(result.dodged);
   },
 
   damage_all: (op, ctx) => {
@@ -893,6 +1022,7 @@ export const OP_HANDLERS: { [K in CardOp['op']]: OpHandler<Extract<CardOp, { op:
   },
 
   pull_to_row: (op, ctx) => {
+    if (ctx.lastHitDodged) return;
     const victim = ctx.lastActualVictim ?? ctx.target;
     if (!victim || victim.hp <= 0) return;
     const fromRow = getUnitRow(victim);
@@ -904,6 +1034,80 @@ export const OP_HANDLERS: { [K in CardOp['op']]: OpHandler<Extract<CardOp, { op:
       targetId: victim.id,
       fromRow,
       toRow: op.row,
+    });
+  },
+
+  summon: (op, ctx) => {
+    const def = SUMMON_DEFS[op.summonId];
+    if (!def) return;
+
+    // Replace any existing summon of the same definition owned by this actor (same card is already being cast)
+    ctx.state.units = ctx.state.units.filter(
+      (u) => !(u.isSummon && u.ownerId === ctx.actor.id && u.summonDefId === def.id)
+    );
+
+    // Enforce maxActiveSummons cap (dismiss oldest active summon & return its card for stance-swapping)
+    const maxActive = ctx.actor.maxActiveSummons ?? 1;
+    while (maxActive > 0) {
+      const activeOwned = ctx.state.units.filter(
+        (u) => u.isSummon && u.ownerId === ctx.actor.id && u.hp > 0
+      );
+      if (activeOwned.length < maxActive) break;
+      const oldest = activeOwned[0];
+      ctx.state.units = ctx.state.units.filter((u) => u.id !== oldest.id);
+      ctx.state.recentEvents.push({
+        type: 'SUMMON_EXPIRED',
+        summonUnitId: oldest.id,
+        summonName: oldest.name,
+        ownerId: oldest.ownerId,
+      });
+      returnSummonCardToOwner(ctx.state, oldest);
+    }
+
+    const row: RowPosition = def.placement === 'front' ? 'vanguard' : getUnitRow(ctx.actor);
+    const summonUnit: UnitState = {
+      id: `summon::${def.id}::${ctx.state.nextCardSeq++}`,
+      name: def.name,
+      subtitle: def.subtitle,
+      faction: ctx.actor.faction,
+      isSummon: true,
+      summonDefId: def.id,
+      ownerId: ctx.actor.id,
+      summonRemainingTurns: def.durationTurns,
+      tauntFront: def.tauntFront,
+      counterDamageOnHit: def.counterDamageOnHit,
+      counterOnLethal: def.counterOnLethal,
+      dodgeCounterDamage: def.dodgeCounterDamage,
+      sourceCardId: def.sourceCardId,
+      row,
+      hp: def.maxHp,
+      maxHp: def.maxHp,
+      block: 0,
+      energy: 0,
+      maxEnergy: 0,
+      handSize: 0,
+      hand: [],
+      drawPile: [],
+      discardPile: [],
+      exhaustPile: [],
+      statuses: def.initialStatuses ? { ...def.initialStatuses } : {},
+      ready: false,
+      armedReactions: [],
+    };
+    ctx.state.units.push(summonUnit);
+
+    if (def.onSummonOwnerStatus) {
+      applyStatusToUnit(ctx.actor, def.onSummonOwnerStatus.status, def.onSummonOwnerStatus.stacks);
+    }
+
+    ctx.state.recentEvents.push({
+      type: 'UNIT_SUMMONED',
+      ownerId: ctx.actor.id,
+      summonUnitId: summonUnit.id,
+      summonName: def.name,
+      row,
+      maxHp: def.maxHp,
+      durationTurns: def.durationTurns,
     });
   },
 };
@@ -918,7 +1122,7 @@ export function executeOps(ops: CardOp[], ctx: OpExecutionContext): void {
 
 export function updateCombatOutcome(state: GameState): void {
   const anyEnemyAlive = state.units.some((u) => u.faction === 'hostile' && u.hp > 0);
-  const anyPartyAlive = state.units.some((u) => u.faction === 'party' && u.hp > 0);
+  const anyPartyAlive = state.units.some((u) => u.faction === 'party' && !u.isSummon && u.hp > 0);
   if (!anyPartyAlive) {
     state.outcome = 'defeat';
     state.ultimateCastCount = 0;
@@ -982,7 +1186,7 @@ export function canPlayCard(
 ): { ok: boolean; reason?: string; cardDef?: CardDef; target?: UnitState } {
   if (state.outcome !== 'ongoing') return { ok: false, reason: 'Combat ended' };
   const actor = getUnit(state, actorId);
-  if (!actor || actor.faction !== 'party' || actor.hp <= 0) {
+  if (!actor || actor.faction !== 'party' || actor.isSummon || actor.hp <= 0) {
     return { ok: false, reason: 'Invalid actor' };
   }
   if (actor.ready) {
@@ -1025,7 +1229,7 @@ export function canUseSnore(
 ): { ok: boolean; reason?: string } {
   if (state.outcome !== 'ongoing') return { ok: false, reason: 'Combat ended' };
   const actor = getUnit(state, actorId);
-  if (!actor || actor.faction !== 'party' || actor.hp <= 0) {
+  if (!actor || actor.faction !== 'party' || actor.isSummon || actor.hp <= 0) {
     return { ok: false, reason: 'Invalid actor' };
   }
   if (actor.ready) return { ok: false, reason: 'Hero is marked READY' };
@@ -1044,7 +1248,7 @@ export function canMoveRow(
 ): { ok: boolean; reason?: string } {
   if (state.outcome !== 'ongoing') return { ok: false, reason: 'Combat ended' };
   const unit = getUnit(state, unitId);
-  if (!unit || unit.faction !== 'party' || unit.hp <= 0) {
+  if (!unit || unit.faction !== 'party' || unit.isSummon || unit.hp <= 0) {
     return { ok: false, reason: 'Invalid unit' };
   }
   if (unit.ready) return { ok: false, reason: 'Hero is marked READY' };
@@ -1066,7 +1270,7 @@ export function canSwapRow(
   if (!base.ok) return base;
   const unit = getUnit(state, unitId)!;
   const ally = getUnit(state, allyId);
-  if (!ally || ally.faction !== 'party' || ally.hp <= 0 || ally.id === unit.id) {
+  if (!ally || ally.faction !== 'party' || ally.isSummon || ally.hp <= 0 || ally.id === unit.id) {
     return { ok: false, reason: 'Invalid ally' };
   }
   if (getUnitRow(ally) === getUnitRow(unit)) {
@@ -1094,7 +1298,7 @@ export function canPlaySignature(
 ): { ok: boolean; reason?: string; cardDef?: CardDef; target?: UnitState } {
   if (state.outcome !== 'ongoing') return { ok: false, reason: 'Combat ended' };
   const actor = getUnit(state, actorId);
-  if (!actor || actor.faction !== 'party' || actor.hp <= 0) {
+  if (!actor || actor.faction !== 'party' || actor.isSummon || actor.hp <= 0) {
     return { ok: false, reason: 'Invalid actor' };
   }
   if (actor.ready) return { ok: false, reason: 'Hero is marked READY' };
@@ -1193,7 +1397,9 @@ function resolveEnemyTarget(
         if (intent.kind === 'aoe') {
           return { targetUnits: front, targetIds: front.map((u) => u.id) };
         }
-        const sorted = [...front].sort((a, b) => a.hp - b.hp);
+        const taunters = front.filter((u) => u.tauntFront && u.hp > 0);
+        const pool = taunters.length > 0 ? taunters : front;
+        const sorted = [...pool].sort((a, b) => a.hp - b.hp);
         return { primaryTarget: sorted[0], targetUnits: [sorted[0]], targetIds: [sorted[0].id] };
       }
       case 'rearguard_priority': {
@@ -1222,13 +1428,18 @@ function resolveEnemyTarget(
         return { primaryTarget: sorted[0], targetUnits: [sorted[0]], targetIds: [sorted[0].id] };
       }
       case 'lowest_hp': {
-        // Rivet Slam priority: Wide Open -> exposed / (0 BLK & <50% HP) -> lowest-HP Front
+        // Rivet Slam priority: Front Taunt -> Wide Open -> exposed / (0 BLK & <50% HP) -> lowest-HP Front
+        const front = getEffectiveFrontUnits(state);
+        const taunters = front.filter((u) => u.tauntFront && u.hp > 0);
+        if (taunters.length > 0) {
+          const sorted = [...taunters].sort((a, b) => a.hp - b.hp);
+          return { primaryTarget: sorted[0], targetUnits: [sorted[0]], targetIds: [sorted[0].id] };
+        }
         const wideOpenUnits = livingParty.filter((u) => isUnitWideOpen(state, u));
         if (wideOpenUnits.length > 0) {
           const sorted = [...wideOpenUnits].sort((a, b) => a.hp - b.hp);
           return { primaryTarget: sorted[0], targetUnits: [sorted[0]], targetIds: [sorted[0].id] };
         }
-        const front = getEffectiveFrontUnits(state);
         const lowUnblockedFront = front.filter((u) => u.block === 0 && u.hp < u.maxHp * 0.5);
         const pool = lowUnblockedFront.length > 0 ? lowUnblockedFront : front;
         const sorted = [...pool].sort((a, b) => a.hp - b.hp);
@@ -1442,6 +1653,34 @@ function runEndOfTurnSequence(state: GameState, rng: RngFn): void {
     }
   }
 
+  // 3b. Summon Duration Tick & Cleanup
+  const survivingUnits: UnitState[] = [];
+  for (const unit of state.units) {
+    if (!unit.isSummon) {
+      survivingUnits.push(unit);
+      continue;
+    }
+    if (unit.hp <= 0) {
+      returnSummonCardToOwner(state, unit);
+      continue;
+    }
+    if (unit.summonRemainingTurns !== undefined) {
+      unit.summonRemainingTurns -= 1;
+      if (unit.summonRemainingTurns <= 0) {
+        state.recentEvents.push({
+          type: 'SUMMON_EXPIRED',
+          summonUnitId: unit.id,
+          summonName: unit.name,
+          ownerId: unit.ownerId,
+        });
+        returnSummonCardToOwner(state, unit);
+        continue;
+      }
+    }
+    survivingUnits.push(unit);
+  }
+  state.units = survivingUnits;
+
   // 4. EoR Drowsy Check (nodOffOnZeroAttacks: true)
   for (const unit of state.units) {
     if (unit.faction !== 'party' || unit.hp <= 0) continue;
@@ -1515,6 +1754,12 @@ function runEndOfTurnSequence(state: GameState, rng: RngFn): void {
   for (const unit of state.units) {
     if (unit.faction !== 'party' || unit.hp <= 0) continue;
 
+    if (unit.isSummon) {
+      unit.block = 0;
+      unit.armedReactions = [];
+      continue;
+    }
+
     // Reset block = 0
     unit.block = 0;
 
@@ -1554,7 +1799,7 @@ function runEndOfTurnSequence(state: GameState, rng: RngFn): void {
       unit.block += 4;
 
       const otherLivingAllies = state.units.filter(
-        (u) => u.faction === 'party' && u.hp > 0 && u.id !== unit.id
+        (u) => u.faction === 'party' && !u.isSummon && u.hp > 0 && u.id !== unit.id
       );
       if (otherLivingAllies.length > 0) {
         // Stable sort preserves party array order tie-break: unit.mumei -> unit.gm
@@ -1662,6 +1907,7 @@ export function createInitialGameState(
   options?: CreateGameOptions
 ): GameState {
   const units = createCoreTrioAndForeman();
+  let nextCardSeq = 1;
 
   for (const unit of units) {
     if (unit.faction === 'party') {
@@ -1669,6 +1915,15 @@ export function createInitialGameState(
         shuffleInPlace(unit.drawPile, rng);
       }
       drawCards(unit, unit.handSize, rng);
+      if (unit.openingHandCardIds?.length) {
+        for (const cardId of unit.openingHandCardIds) {
+          if (unit.hand.length >= MAX_HAND_SIZE || !CARD_DEFS[cardId]) continue;
+          unit.hand.push({
+            uid: `start::${unit.id}::${cardId}::${nextCardSeq++}`,
+            defId: cardId,
+          });
+        }
+      }
       if (
         unit.pinnedSignature?.kind === 'lili_alternating' &&
         options?.persistedNextAlternatingMode
@@ -1688,7 +1943,7 @@ export function createInitialGameState(
     outcome: 'ongoing',
     units,
     skyCycle,
-    nextCardSeq: 1,
+    nextCardSeq,
     ultimateCastCount: options?.persistedUltimateCastCount ?? 0,
     pendingSignatureChoice: undefined,
     recentEvents: [
@@ -1764,7 +2019,10 @@ export function applyPlayerIntent(
       );
 
       // Move card to exhaustPile or discardPile AFTER executeOps finishes
-      if (check.cardDef.exhaust) {
+      // (returnOnSummonEnd cards stay off-hand while active and return to hand on death/expiry/swap)
+      if (check.cardDef.returnOnSummonEnd) {
+        // intentionally held outside discard/exhaust until summon leaves field
+      } else if (check.cardDef.exhaust) {
         actor.exhaustPile.push(playedInst);
       } else {
         actor.discardPile.push(playedInst);
@@ -1853,6 +2111,8 @@ export function applyPlayerIntent(
         actor.id === target.id ||
         actor.faction !== 'party' ||
         target.faction !== 'party' ||
+        actor.isSummon ||
+        target.isSummon ||
         actor.hp <= 0 ||
         target.hp <= 0 ||
         actor.ready ||
@@ -2014,7 +2274,7 @@ export function applyPlayerIntent(
 
     case 'SET_READY': {
       const unit = getUnit(prevState, intent.unitId);
-      if (!unit || unit.faction !== 'party' || unit.hp <= 0) {
+      if (!unit || unit.faction !== 'party' || unit.isSummon || unit.hp <= 0) {
         return prevState;
       }
       if (unit.ready === intent.ready) {
@@ -2026,7 +2286,7 @@ export function applyPlayerIntent(
       const nextUnit = getUnit(state, intent.unitId)!;
       nextUnit.ready = intent.ready;
 
-      const livingParty = state.units.filter((u) => u.faction === 'party' && u.hp > 0);
+      const livingParty = state.units.filter((u) => u.faction === 'party' && !u.isSummon && u.hp > 0);
       if (livingParty.length > 0 && livingParty.every((u) => u.ready)) {
         runEndOfTurnSequence(state, rng);
       }
