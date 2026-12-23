@@ -164,6 +164,8 @@ export function createCoreTrioAndForeman(): UnitState[] {
     armedReactions: [],
     onUnblockedHostileHpLossFlawId: 'card.wide_open',
     wideOpenWhenUnshieldedInFront: true,
+    openingHandCardIds: ['card.velvet_bouncer', 'card.call_girl'],
+    maxActiveSummons: 1,
     rowActionUsedThisTurn: false,
     snoreUsedThisTurn: false,
     pinnedSignature: {

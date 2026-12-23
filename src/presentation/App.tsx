@@ -50,6 +50,7 @@ import {
   ReactionHexIconSvg,
   ShatteredShieldIconSvg,
   ShieldIconSvg,
+  SummonIconSvg,
 } from './ComicIcons';
 import { sfx } from './sfx';
 
@@ -325,6 +326,16 @@ function formatSimEventLog(ev: SimEvent, state: GameState): string {
       const phaseTag = ev.skyPhase ? ` [${ev.skyPhase.toUpperCase()}]` : '';
       return `--- TURN ${ev.turn} START${phaseTag} ---`;
     }
+    case 'UNIT_SUMMONED':
+      return `${nameOf(ev.ownerId)} summoned ${ev.summonName} in ${ev.row.toUpperCase()} (${ev.maxHp} HP, ${ev.durationTurns}T)!`;
+    case 'SUMMON_COUNTER':
+      return ev.trigger === 'on_owner_dodge'
+        ? `DODGE COUNTER! ${nameOf(ev.summonUnitId)} struck ${nameOf(ev.attackerId)} for ${ev.damage} DMG!`
+        : `BOUNCER COUNTER! ${nameOf(ev.summonUnitId)} hit ${nameOf(ev.attackerId)} back for ${ev.damage} DMG!`;
+    case 'UNIT_DODGED':
+      return `DODGED! ${nameOf(ev.unitId)} evaded ${nameOf(ev.attackerId)}'s attack (${ev.remainingEvasion} EVA left)!`;
+    case 'SUMMON_EXPIRED':
+      return `${ev.summonName} expired and stepped off the field.`;
   }
 }
 
@@ -777,6 +788,40 @@ export const App: React.FC = () => {
           } else if (ev.skyPhase === 'night') {
             setBossBark('"DARKNESS FALLS OVER THE RIG."');
           }
+        } else if (ev.type === 'UNIT_SUMMONED') {
+          sfx.cardSnap();
+          newFloaters.push({
+            id: popupSeqRef.current++,
+            unitId: ev.ownerId,
+            text: `+${ev.summonName.toUpperCase()}`,
+            tone: 'block',
+          });
+        } else if (ev.type === 'UNIT_DODGED') {
+          sfx.rowSlide();
+          newFloaters.push({
+            id: popupSeqRef.current++,
+            unitId: ev.unitId,
+            text: 'DODGED!',
+            tone: 'stagger',
+          });
+        } else if (ev.type === 'SUMMON_COUNTER') {
+          sfx.reactionCounter();
+          newFloaters.push({
+            id: popupSeqRef.current++,
+            unitId: ev.summonUnitId,
+            text: `-${ev.damage} CTR`,
+            tone: 'rxn',
+          });
+        } else if (ev.type === 'SUMMON_EXPIRED') {
+          sfx.cardSnap();
+          if (ev.ownerId) {
+            newFloaters.push({
+              id: popupSeqRef.current++,
+              unitId: ev.ownerId,
+              text: `${ev.summonName.toUpperCase()} OUT`,
+              tone: 'pull',
+            });
+          }
         }
       }
 
@@ -903,7 +948,7 @@ export const App: React.FC = () => {
     let cur = prev;
     const rng = getActiveRng();
     for (const u of cur.units) {
-      if (u.faction === 'party' && u.hp > 0 && !u.ready) {
+      if (u.faction === 'party' && !u.isSummon && u.hp > 0 && !u.ready) {
         cur = applyPlayerIntent(cur, { type: 'SET_READY', unitId: u.id, ready: true }, rng);
       }
     }
@@ -988,7 +1033,12 @@ export const App: React.FC = () => {
   ]);
 
   const partyUnits = useMemo(
-    () => gameState.units.filter((u) => u.faction === 'party'),
+    () => gameState.units.filter((u) => u.faction === 'party' && !u.isSummon),
+    [gameState.units]
+  );
+
+  const summonUnits = useMemo(
+    () => gameState.units.filter((u) => u.faction === 'party' && u.isSummon && u.hp > 0),
     [gameState.units]
   );
 
@@ -1276,7 +1326,7 @@ export const App: React.FC = () => {
       return;
     }
 
-    if (unit.faction === 'party') {
+    if (unit.faction === 'party' && !unit.isSummon) {
       setPendingAction(null);
       setSelectedHeroId(unit.id);
     }
@@ -1397,13 +1447,20 @@ export const App: React.FC = () => {
       action.interruptIf.every((s) => (boss.statuses[s] ?? 0) > 0);
 
     const effectiveFront = getEffectiveFrontUnits(gameState);
+    const frontTaunters = effectiveFront.filter((u) => u.tauntFront && u.hp > 0);
+    const lowestTaunter =
+      frontTaunters.length > 0
+        ? [...frontTaunters].sort((a, b) => a.hp - b.hp)[0]
+        : undefined;
     const lowestFront =
       effectiveFront.length > 0
         ? [...effectiveFront].sort((a, b) => a.hp - b.hp)[0]
         : undefined;
     const wideOpenTarget = partyUnits.find((u) => isUnitWideOpen(gameState, u));
     const singleTargetPreview =
-      action?.id === 'intent.rivet_slam' ? wideOpenTarget ?? lowestFront : undefined;
+      action?.id === 'intent.rivet_slam'
+        ? lowestTaunter ?? wideOpenTarget ?? lowestFront
+        : undefined;
 
     return {
       action,
@@ -1912,6 +1969,102 @@ export const App: React.FC = () => {
                             })}
                         </div>
                       </div>
+
+                      {/* COMPANION SUMMONS (in front/beside summoner — never takes a hero slot) */}
+                      {(() => {
+                        const ownedSummons = summonUnits.filter((s) => s.ownerId === unit.id);
+                        if (ownedSummons.length === 0) return null;
+                        return (
+                          <div className="summon-companion-tray" aria-label={`${unit.name}'s Summons`}>
+                            {ownedSummons.map((s) => {
+                              const sRow = getUnitRow(s);
+                              const sTargetable = isUnitValidPendingTarget(s.id);
+                              const sDragLocked =
+                                dragState?.isDragging && dragState.hoveredUnitId === s.id;
+                              const sKind =
+                                s.summonDefId === 'summon.call_girl' ? 'assassin' : 'bouncer';
+                              return (
+                                <div
+                                  key={s.id}
+                                  id={`entity-${s.id}`}
+                                  data-unit-id={s.id}
+                                  className={`summon-companion-card kind-${sKind} ${
+                                    sTargetable ? 'is-targetable' : ''
+                                  } ${sDragLocked ? 'is-drag-locked' : ''} ${
+                                    entityAnim[s.id] ?? ''
+                                  }`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleUnitClicked(s);
+                                  }}
+                                  title={`${s.name} (${s.subtitle}) · ${s.summonRemainingTurns ?? 0}T left`}
+                                >
+                                  {impactVfx
+                                    .filter((v) => v.unitId === s.id)
+                                    .map((v) => (
+                                      <div
+                                        key={v.id}
+                                        className={`impact-vfx vfx-${v.kind}`}
+                                        aria-hidden="true"
+                                      />
+                                    ))}
+                                  {floaters
+                                    .filter((f) => f.unitId === s.id)
+                                    .map((f) => (
+                                      <div
+                                        key={f.id}
+                                        className={`combat-floater floater-${f.tone}`}
+                                      >
+                                        {f.text}
+                                      </div>
+                                    ))}
+                                  <div className="summon-card-head">
+                                    <SummonIconSvg summonDefId={s.summonDefId} size={15} />
+                                    <span className="summon-card-name">{s.name}</span>
+                                    <span className="summon-turn-pill">
+                                      {s.summonRemainingTurns ?? 0}T
+                                    </span>
+                                  </div>
+                                  <div className="summon-hp-track">
+                                    <div
+                                      className="summon-hp-fill"
+                                      style={{
+                                        width: `${Math.max(0, (s.hp / s.maxHp) * 100)}%`,
+                                      }}
+                                    />
+                                    <span className="summon-hp-text">
+                                      {s.hp}/{s.maxHp}
+                                      {s.block > 0 ? ` +${s.block}` : ''}
+                                    </span>
+                                  </div>
+                                  <div className="summon-meta-row">
+                                    <span className={`summon-row-pill row-${sRow}`}>
+                                      {sRow === 'vanguard' ? 'FRONT' : 'BESIDE'}
+                                    </span>
+                                    {s.tauntFront && (
+                                      <span className="summon-passive-pill is-taunt">TAUNT</span>
+                                    )}
+                                    {(s.statuses['status.evasion'] ?? 0) > 0 && (
+                                      <span className="summon-passive-pill is-eva">
+                                        EVA {s.statuses['status.evasion']}
+                                      </span>
+                                    )}
+                                    {s.counterDamageOnHit ? (
+                                      <span className="summon-passive-pill is-counter">
+                                        CTR {s.counterDamageOnHit}
+                                      </span>
+                                    ) : s.dodgeCounterDamage ? (
+                                      <span className="summon-passive-pill is-dodge">
+                                        DODGE {s.dodgeCounterDamage}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })}

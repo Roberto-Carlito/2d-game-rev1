@@ -21,6 +21,7 @@ export interface StatusMetaDef {
   comboTag: boolean;
   blocksFlawInjection?: boolean;
   blocksActionsAndCleanses?: boolean;
+  dodgesHostileHit?: boolean;
   description: string;
 }
 
@@ -175,6 +176,17 @@ export const STATUS_META: Record<StatusId, StatusMetaDef> = {
     comboTag: false,
     blocksFlawInjection: true,
     description: 'Negates Wide Open flaw card injection for the current turn.',
+  },
+  'status.evasion': {
+    id: 'status.evasion',
+    shortCode: 'EVA',
+    name: 'Evasion',
+    stackMode: 'stack',
+    decay: 'never',
+    dispellable: false,
+    comboTag: false,
+    dodgesHostileHit: true,
+    description: 'Dodges the next incoming hostile hit per stack (0 DMG). Consumes 1 stack on dodge.',
   },
 };
 

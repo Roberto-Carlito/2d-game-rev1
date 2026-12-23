@@ -44,3 +44,16 @@
 3. **Sky Sundial Strip:** Compact top bar showing **Current Phase**, **History dots**, and **Next-Turn Clue** for `CRUEL SUN` deduction.
 4. **Solo-First Controls:** One-tap `0E` **Move / Swap** row control per hero, plus `0E SHAKE AWAKE` (`Drowsy`) and `0E SNORE` (`Comatose`).
 5. **Impact Feel:** Hitstop frames, micro-shake on heavy hits/pulls, and snappy floating numbers/SFX so every action carries weight.
+
+---
+
+## 4. GM Summons — `Velvet Bouncer` & `Call Girl`
+
+| System | Rule / Trigger | Exact Behavior & Numbers |
+|---|---|---|
+| **Opening Hand & Return (`openingHandCardIds`, `returnOnSummonEnd`)** | Battle start / summon end | GM starts with **`Velvet Bouncer`** (`2E`, `Retain`) and **`Call Girl`** (`2E`, `Retain`) in hand (never in draw/discard). Casting holds the card off-hand while active and **returns it to GM's hand** when the summon dies, expires after `3T`, or is replaced by stance-swapping. |
+| **Max Active Summons (`maxActiveSummons: 1`)** | Data-driven cap on `unit.gm` | GM may have **`1` active summon** at a time (upgradeable later). Casting the other summon card **dismisses the active summon and returns its card** to GM's hand. Enemies **can** target and damage summons normally. |
+| **`Velvet Bouncer` (`summon.velvet_bouncer`)** | `2E` GM summon (`placement: 'front'`) | **`20 HP`**, **`3 turns`**, **Vanguard** (shields GM from `Wide Open`), **`tauntFront: true`** (draws single-target Front attacks like `Rivet Slam`; `Hook Pull` still reaches Rearguard). Counters hostile attackers for **`5 DMG`** on any hit aimed at him (even if **fully blocked** or **lethal**). |
+| **`Call Girl` (`summon.call_girl`)** | `2E` GM summon (`placement: 'beside'`) | **`12 HP`**, **`3 turns`**, placed in GM's current row, starts with **`1 Evasion`**. Grants GM **`2 Evasion`** on summon, and deals **`3 DMG`** to the attacker whenever **GM or Call Girl** dodges a hostile hit. GM keeps unused Evasion stacks if Call Girl leaves early. |
+| **`Evasion` (`status.evasion`)** | Stackable, non-decaying (`dodgesHostileHit: true`) | Dodges the next incoming hostile hit per stack (**`0 DMG`**, cancels follow-up `pull_to_row` on that dodged hit), consuming 1 stack. |
+

@@ -426,6 +426,41 @@ export const CardArtMedallion: React.FC<{
       );
     }
 
+    if (cardId.includes('velvet_bouncer')) {
+      return (
+        <g>
+          <path
+            d="M48 8 L64 14 V24 C64 31 56 36 48 39 C40 36 32 31 32 24 V14 Z"
+            fill="rgba(155, 35, 88, 0.42)"
+            stroke="#e9c46a"
+            strokeWidth="2"
+            strokeLinejoin="round"
+          />
+          <path d="M40 22 H56 M48 16 V30" stroke="#ffd166" strokeWidth="2.4" strokeLinecap="round" />
+        </g>
+      );
+    }
+
+    if (cardId.includes('call_girl')) {
+      return (
+        <g>
+          <path
+            d="M28 32 L54 11 L58 15 L34 35 Z"
+            fill="rgba(86, 207, 225, 0.35)"
+            stroke="#56cfe1"
+            strokeWidth="1.8"
+          />
+          <path
+            d="M68 32 L42 11 L38 15 L62 35 Z"
+            fill="rgba(155, 35, 88, 0.4)"
+            stroke="#e9c46a"
+            strokeWidth="1.8"
+          />
+          <circle cx="48" cy="23" r="3" fill="#ffd166" />
+        </g>
+      );
+    }
+
     if (type === 'flaw') {
       return (
         <g>
@@ -484,6 +519,48 @@ export const CardArtMedallion: React.FC<{
       <line x1="10" y1="41" x2="26" y2="1" stroke="rgba(255,255,255,0.06)" strokeWidth="2" />
       <line x1="18" y1="41" x2="34" y2="1" stroke="rgba(255,255,255,0.04)" strokeWidth="1.5" />
       {renderGlyph()}
+    </svg>
+  );
+};
+
+/** Compact vector emblem for companion summons beside/in front of their summoner */
+export const SummonIconSvg: React.FC<{
+  summonDefId?: string;
+  size?: number;
+}> = ({ summonDefId, size = 18 }) => {
+  if (summonDefId === 'summon.call_girl') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+        <path
+          d="M12 2.5 L19 7 L17 17 L12 21.5 L7 17 L5 7 Z"
+          fill="rgba(86, 207, 225, 0.22)"
+          stroke="#56cfe1"
+          strokeWidth="1.6"
+          strokeLinejoin="round"
+        />
+        <path d="M7.5 16.5 L16 7.5" stroke="#e9c46a" strokeWidth="1.9" strokeLinecap="round" />
+        <path d="M16.5 16.5 L8 7.5" stroke="#56cfe1" strokeWidth="1.9" strokeLinecap="round" />
+        <circle cx="12" cy="12" r="2" fill="#ffd166" />
+      </svg>
+    );
+  }
+
+  // Default: Velvet Bouncer heavy shield/counter emblem
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        d="M12 2.2 L20 5.5 V12 C20 16.7 16.4 20.1 12 21.8 C7.6 20.1 4 16.7 4 12 V5.5 Z"
+        fill="rgba(155, 35, 88, 0.42)"
+        stroke="#e9c46a"
+        strokeWidth="1.8"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M8.5 11.5 H15.5 M12 8 V15.5"
+        stroke="#ffd166"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+      />
     </svg>
   );
 };

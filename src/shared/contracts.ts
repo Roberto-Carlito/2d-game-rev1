@@ -2,6 +2,23 @@ export type UnitId = string;
 export type CardId = string;
 export type StatusId = string;
 export type TileId = string;
+export type SummonId = string;
+
+export interface SummonDef {
+  id: SummonId;
+  name: string;
+  subtitle: string;
+  maxHp: number;
+  durationTurns: number;
+  placement: 'front' | 'beside';
+  tauntFront?: boolean;
+  counterDamageOnHit?: number;
+  counterOnLethal?: boolean;
+  initialStatuses?: Record<StatusId, number>;
+  onSummonOwnerStatus?: { status: StatusId; stacks: number };
+  dodgeCounterDamage?: number;
+  sourceCardId?: CardId;
+}
 
 export type Faction = 'party' | 'hostile';
 export type D20Tier = 'nat1' | 'oops' | 'solid' | 'big' | 'nat20';
@@ -122,6 +139,10 @@ export type CardOp =
       op: 'pull_to_row';
       row: RowPosition;
       scope?: 'target';
+    }
+  | {
+      op: 'summon';
+      summonId: SummonId;
     };
 
 export interface CardResolutionDef {
@@ -142,6 +163,7 @@ export interface CardDef {
   unplayable?: boolean;
   exhaust?: boolean;
   retain?: boolean;
+  returnOnSummonEnd?: boolean;
   suppressesDrowsy?: boolean;
   highNoonOnly?: { mod: number; rem: number };
   skyPhaseOnly?: SkyPhase;
@@ -217,6 +239,16 @@ export interface UnitState {
   faction: Faction;
   isBoss?: boolean;
   isSummon?: boolean;
+  summonDefId?: SummonId;
+  ownerId?: UnitId;
+  summonRemainingTurns?: number;
+  maxActiveSummons?: number;
+  tauntFront?: boolean;
+  counterDamageOnHit?: number;
+  counterOnLethal?: boolean;
+  dodgeCounterDamage?: number;
+  sourceCardId?: CardId;
+  openingHandCardIds?: CardId[];
   row?: RowPosition;
   hp: number;
   maxHp: number;
@@ -372,6 +404,34 @@ export type SimEvent =
       tier: D20Tier;
       wokeCleanly: boolean;
       autoWoke?: boolean;
+    }
+  | {
+      type: 'UNIT_SUMMONED';
+      ownerId: UnitId;
+      summonUnitId: UnitId;
+      summonName: string;
+      row: RowPosition;
+      maxHp: number;
+      durationTurns: number;
+    }
+  | {
+      type: 'SUMMON_COUNTER';
+      summonUnitId: UnitId;
+      attackerId: UnitId;
+      damage: number;
+      trigger: 'on_hit' | 'on_owner_dodge';
+    }
+  | {
+      type: 'UNIT_DODGED';
+      unitId: UnitId;
+      attackerId: UnitId;
+      remainingEvasion: number;
+    }
+  | {
+      type: 'SUMMON_EXPIRED';
+      summonUnitId: UnitId;
+      summonName: string;
+      ownerId?: UnitId;
     };
 
 export interface PendingSignatureChoice {
