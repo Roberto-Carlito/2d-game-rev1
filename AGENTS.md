@@ -1,5 +1,12 @@
 # `faced-dice-rpg` — Lean Builder & Engineering Contract (`AGENTS.md`)
 
+## Workflow Rules
+1. Always explain the plan in 5 short bullet points of plain English and wait for my approval before editing any files.
+2. Work on only one small feature or bug fix per chat. Never rewrite unrelated files.
+3. If a fix fails twice in a row, stop immediately, explain what went wrong in plain English, and wait for me instead of guessing again.
+4. After edits, verify the app builds cleanly with no errors and tell me exactly how to test it on screen.
+5. When I confirm it works and ask to save to Git, push the change and give me a 5-line plain-English "Current Status" summary I can paste into my Game Notes doc.
+
 Read this file first in any new agent chat. This repo uses a **1-Builder-per-Milestone** workflow (with art generated externally on Gemini Web) to minimize token burn and eliminate blind cross-chat QA round-trips.
 
 ## Non-Negotiable Engineering Guardrails
