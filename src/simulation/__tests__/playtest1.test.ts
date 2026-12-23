@@ -332,6 +332,7 @@ describe('faced-dice-rpg v0.1 — All 17 Playtest #1 Verification Scenarios', ()
 
   it('Scenario 8: nextCardSeq++ yields distinct UIDs for repeated inject_card calls in the same turn', () => {
     let state = createInitialGameState(createSeededRng(8), { skipInitialShuffle: true });
+    const seq0 = state.nextCardSeq;
     const mumei = getUnit(state, 'unit.mumei')!;
     mumei.hand = [
       { uid: 'b1', defId: 'card.melon_bash' },
@@ -348,8 +349,8 @@ describe('faced-dice-rpg v0.1 — All 17 Playtest #1 Verification Scenarios', ()
       fixedRollRng([1])
     );
     const topTwo = getUnit(state, 'unit.mumei')!.drawPile.slice(0, 2);
-    expect(topTwo[0].uid).toBe('inj::card.weak_in_the_knees::2');
-    expect(topTwo[1].uid).toBe('inj::card.weak_in_the_knees::1');
+    expect(topTwo[0].uid).toBe(`inj::card.weak_in_the_knees::${seq0 + 1}`);
+    expect(topTwo[1].uid).toBe(`inj::card.weak_in_the_knees::${seq0}`);
     expect(topTwo[0].uid).not.toBe(topTwo[1].uid);
   });
 
